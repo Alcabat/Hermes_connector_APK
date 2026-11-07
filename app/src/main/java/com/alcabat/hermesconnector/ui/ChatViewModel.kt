@@ -527,6 +527,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---------- Fichiers produits par l'agent ----------
+    /** Télécharge un fichier du serveur web Hermes (chemin renvoyé par l'agent). */
+    suspend fun downloadServerFile(path: String): Pair<String, ByteArray> {
+        val p = activeProfile.value ?: throw HermesWebException("Aucun profil actif")
+        if (!p.isWeb) throw HermesWebException("Téléchargement disponible uniquement avec le type Hermes Web.")
+        val stored = _current.value?.serverSessionId
+        return backendFor(p).client.download(path, stored)
+    }
+
     // ---------- Demandes interactives ----------
     fun answerPrompt(prompt: InteractivePrompt, choice: String?, answers: Map<String, String>) {
         val p = activeProfile.value ?: return

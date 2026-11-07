@@ -113,6 +113,16 @@ class HermesClientTest {
         assertTrue(r.details.contains("hermes-agent"))
     }
 
+    @Test fun detectsServerPaths() {
+        val txt = "Voici le rapport : /home/u/.hermes/workspace/rapport final.pdf non, plutôt /home/u/out/rapport.pdf.\n" +
+            "Image : MEDIA:/tmp/chart.png et `/srv/data/table.csv`, lien [CR](/home/u/cr.docx), @file:notes.txt.\n" +
+            "Pas ceci : https://example.com/a/b.png ni /api/ws ni et/ou.txt"
+        val files = parseBlocks(txt).filterIsInstance<Block.ServerFile>().map { it.path }
+        assertEquals(listOf("/home/u/out/rapport.pdf", "/tmp/chart.png", "/srv/data/table.csv", "/home/u/cr.docx", "notes.txt"), files)
+        assertEquals(listOf("/home/u/mes docs/a b.pdf"), parseBlocks("Fichier : `/home/u/mes docs/a b.pdf`").filterIsInstance<Block.ServerFile>().map { it.path })
+        assertTrue(files.none { it.contains("example.com") })
+    }
+
     @Test fun parsesBlocks() {
         val blocks = parseBlocks("Voici :\n```python\nprint(1)\n```\n![image](data:image/png;base64,AAAA)\nFin MEDIA:/tmp/rapport.pdf")
         assertEquals(Block.Text("Voici :"), blocks[0])

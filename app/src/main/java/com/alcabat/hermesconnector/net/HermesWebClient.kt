@@ -184,6 +184,76 @@ class HermesWebClient(
         }
     }
 
+    /**
+     * Télécharge un fichier produit par l'agent (chemin serveur) avec la session de connexion.
+     * Essaie les routes du dashboard dans l'ordre : `/api/fs/download`, `/api/files/download`,
+     * puis `/api/files/read` (JSON `data_url`). Les fichiers sensibles sont refusés par le serveur.
+     * @return (type MIME, octets)
+     */
+    suspend fun download(path: String, sessionId: String?, maxBytes: Long = MAX_DOWNLOAD_BYTES): Pair<String, ByteArray> = withContext(Dispatchers.IO) {
+        if (!loggedIn) login()
+        var lastError: HermesWebException? = null
+        for (route in listOf("api/fs/download", "api/files/download", "api/files/read")) {
+            val result = try {
+                fetchFile(route, path, sessionId, maxBytes) ?: run {
+                    // 401 : session expirée → reconnexion puis un seul nouvel essai
+                    loggedIn = false
+                    login()
+                    fetchFile(route, path, sessionId, maxBytes)
+                }
+            } catch (e: IOException) {
+                throw HermesWebException("Erreur réseau — " + NetErrors.describe(e))
+            }
+            when (result) {
+                is FileFetch.Ok -> return@withContext result.mime to result.bytes
+                is FileFetch.Fatal -> throw result.error
+                is FileFetch.Next -> lastError = result.error
+                null -> lastError = HermesWebException("Session refusée pour le téléchargement.", 401)
+            }
+        }
+        throw lastError ?: HermesWebException("Téléchargement impossible : $path")
+    }
+
+    private sealed interface FileFetch {
+        class Ok(val mime: String, val bytes: ByteArray) : FileFetch
+        class Next(val error: HermesWebException) : FileFetch
+        class Fatal(val error: HermesWebException) : FileFetch
+    }
+
+    /** Un essai sur une route ; null si HTTP 401. */
+    private fun fetchFile(route: String, path: String, sessionId: String?, maxBytes: Long): FileFetch? {
+        val u = base.newBuilder().addPathSegments(route).addQueryParameter("path", path)
+            .apply { if (sessionId != null && route.startsWith("api/fs")) addQueryParameter("session_id", sessionId) }.build()
+        http.newCall(Request.Builder().url(u).header("Origin", origin).get().build()).execute().use { r ->
+            when (r.code) {
+                401 -> return null
+                403 -> return FileFetch.Fatal(HermesWebException("Accès refusé à ce fichier par le serveur (fichier sensible ou hors des dossiers autorisés).", 403))
+                413 -> return FileFetch.Fatal(HermesWebException("Fichier trop volumineux pour être téléchargé.", 413))
+                404 -> return FileFetch.Next(HermesWebException("Fichier introuvable sur le serveur : $path", 404))
+            }
+            if (!r.isSuccessful) return FileFetch.Next(HermesWebException("Téléchargement refusé (HTTP ${r.code}).", r.code))
+            val body = r.body ?: return FileFetch.Next(HermesWebException("Réponse vide"))
+            if (body.contentLength() > maxBytes) {
+                return FileFetch.Fatal(HermesWebException("Fichier trop volumineux (${body.contentLength() / 1024 / 1024} Mo)."))
+            }
+            val type = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty()
+            val bytes = body.bytes()
+            val looksJson = type == "application/json" && !path.endsWith(".json", ignoreCase = true)
+            if (route == "api/files/read" || looksJson) {
+                val o = runCatching { json.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject }.getOrNull()
+                val dataUrl = (o?.get("data_url") ?: o?.get("dataUrl")) as? JsonPrimitive
+                val du = dataUrl?.contentOrNull
+                if (du != null && du.startsWith("data:") && ',' in du) {
+                    val comma = du.indexOf(',')
+                    val mime = du.substring(5, comma).substringBefore(';').ifBlank { "application/octet-stream" }
+                    return FileFetch.Ok(mime, java.util.Base64.getMimeDecoder().decode(du.substring(comma + 1)))
+                }
+                if (route == "api/files/read") return FileFetch.Next(HermesWebException("Réponse inattendue du serveur pour $path"))
+            }
+            return FileFetch.Ok(type.ifBlank { "application/octet-stream" }, bytes)
+        }
+    }
+
     /** Ticket WebSocket à usage unique (≈30 s). Null si le serveur n'exige pas d'authentification et n'en délivre pas. */
     private suspend fun wsTicket(): String? = withContext(Dispatchers.IO) {
         http.newCall(post("/api/auth/ws-ticket", JsonObject(emptyMap()))).execute().use { r ->
@@ -421,6 +491,8 @@ class HermesWebClient(
     }
 
     companion object {
+        const val MAX_DOWNLOAD_BYTES = 100L * 1024 * 1024
+
         fun normalizeBase(raw: String): HttpUrl {
             var s = raw.trim().trimEnd('/')
             if (!s.startsWith("http://") && !s.startsWith("https://")) s = "https://$s"

@@ -179,6 +179,22 @@ object Files {
         context.startActivity(Intent.createChooser(intent, "Partager").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    /** Ouvre le fichier avec l'application adaptée du téléphone. */
+    fun open(context: Context, fileName: String, mime: String, data: ByteArray) {
+        val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+        val file = File(dir, fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
+        file.writeBytes(data)
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+        val type = if (mime == "application/octet-stream") {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase()) ?: mime
+        } else mime
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, type)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "Ouvrir avec").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     fun readText(context: Context, uri: Uri): String =
         context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
 }

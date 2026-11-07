@@ -69,6 +69,10 @@ class MainActivity : ComponentActivity() {
                         share = { name, mime, data ->
                             runCatching { Files.share(this, name, mime, data) }.onFailure { vm.showToast("Partage impossible : ${it.message}") }
                         },
+                        open = { name, mime, data ->
+                            runCatching { Files.open(this, name, mime, data) }.onFailure { vm.showToast("Aucune application pour ouvrir ce fichier") }
+                        },
+                        loadRemote = { path -> vm.downloadServerFile(path) },
                     )
                 }
 

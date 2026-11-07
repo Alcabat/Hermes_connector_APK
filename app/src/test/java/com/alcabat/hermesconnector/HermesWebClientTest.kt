@@ -49,6 +49,17 @@ class FakeHermes(private val canonical: Boolean, private val closeAfterOpen: Boo
                     MockResponse().setHeader("Set-Cookie", "hermes_session=ok; Path=/").setBody("""{"ok":true,"next":"/"}""")
                 else MockResponse().setResponseCode(401).setBody("""{"detail":"bad"}""")
             }
+            path.startsWith("/api/fs/download") -> when {
+                !authed -> MockResponse().setResponseCode(401)
+                request.requestUrl?.queryParameter("path") == "/home/u/out/rapport.pdf" ->
+                    MockResponse().setHeader("Content-Type", "application/pdf").setBody("%PDF-1.7 test")
+                request.requestUrl?.queryParameter("path") == "/home/u/.env" -> MockResponse().setResponseCode(403)
+                else -> MockResponse().setResponseCode(404)
+            }
+            path.startsWith("/api/files/download") -> MockResponse().setResponseCode(404)
+            path.startsWith("/api/files/read") -> if (request.requestUrl?.queryParameter("path") == "/tmp/chart.png")
+                MockResponse().setHeader("Content-Type", "application/json").setBody("{\"data_url\":\"data:image/png;base64,iVBORw==\"}")
+                else MockResponse().setResponseCode(404)
             path == "/api/auth/me" -> if (authed) MockResponse().setBody("""{"user":"u"}""") else MockResponse().setResponseCode(401)
             path == "/api/auth/ws-ticket" -> if (authed) {
                 val t = "t" + tickets.size
@@ -194,6 +205,22 @@ class HermesWebClientTest {
         assertTrue("doit échouer au lieu de se dire connecté", e is HermesWebException)
         assertTrue(e!!.message, e.message!!.contains("4401") && e.message!!.contains("ticket invalide"))
         assertFalse(client.state.value is com.alcabat.hermesconnector.net.WebState.Connected)
+    }
+
+    @Test fun downloadsServerFiles() = runBlocking {
+        start(false)
+        val client = HermesWebClient(server.url("/").toString(), "u", "p")
+        val (mime, bytes) = client.download("/home/u/out/rapport.pdf", "st1")
+        assertEquals("application/pdf", mime)
+        assertEquals("%PDF-1.7 test", String(bytes))
+        // Repli sur /api/files/read (data URL)
+        val (m2, b2) = client.download("/tmp/chart.png", null)
+        assertEquals("image/png", m2)
+        assertEquals(4, b2.size)
+        val denied = runCatching { client.download("/home/u/.env", null) }.exceptionOrNull() as HermesWebException
+        assertEquals(403, denied.code)
+        val missing = runCatching { client.download("/nope.txt", null) }.exceptionOrNull() as HermesWebException
+        assertEquals(404, missing.code)
     }
 
     @Test fun badPassword() = runBlocking {

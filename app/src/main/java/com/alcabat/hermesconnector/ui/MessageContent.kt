@@ -14,6 +14,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
@@ -25,6 +27,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +57,13 @@ sealed interface Block {
 private val fence = Regex("```([\\w+#.-]*)[^\\n]*\\n([\\s\\S]*?)(?:```|$)")
 private val image = Regex("!\\[([^\\]]*)]\\(((?:data:[^)]+)|(?:https?://[^)\\s]+))\\)")
 private val media = Regex("MEDIA:(\\S+)")
+/** Image ou lien Markdown pointant vers un chemin du serveur. */
+private val mdServerLink = Regex("!?\\[([^\\]]*)]\\(((?:file://)?/[^)\\s]+)\\)")
+private val atFile = Regex("@file:(\\S+)")
+private val backtickPath = Regex("`((?:file://)?/[^`\\n]+\\.[A-Za-z0-9]{1,8})`")
+private val barePath = Regex("(?<![\\w/.:~-])/(?:[^\\s/`'\"<>()\\[\\]]+/)+[^\\s/`'\"<>()\\[\\]]+\\.[A-Za-z0-9]{1,8}\\b(?!/)")
+
+private fun cleanPath(p: String) = p.removePrefix("file://").trimEnd('.', ',', ';', ':', '!', '?', ')', '"', '\'')
 
 fun parseBlocks(src: String): List<Block> {
     val out = mutableListOf<Block>()
@@ -69,9 +80,13 @@ fun parseBlocks(src: String): List<Block> {
 private fun parseInline(text: String, out: MutableList<Block>) {
     data class Hit(val range: IntRange, val block: Block)
     val hits = image.findAll(text).map { Hit(it.range, Block.Image(it.groupValues[1], it.groupValues[2])) } +
-        media.findAll(text).map { Hit(it.range, Block.ServerFile(it.groupValues[1])) }
+        media.findAll(text).map { Hit(it.range, Block.ServerFile(cleanPath(it.groupValues[1]))) } +
+        mdServerLink.findAll(text).map { Hit(it.range, Block.ServerFile(cleanPath(it.groupValues[2]))) } +
+        atFile.findAll(text).map { Hit(it.range, Block.ServerFile(cleanPath(it.groupValues[1]))) } +
+        backtickPath.findAll(text).map { Hit(it.range, Block.ServerFile(cleanPath(it.groupValues[1]))) } +
+        barePath.findAll(text).map { Hit(it.range, Block.ServerFile(cleanPath(it.value))) }
     var pos = 0
-    for (h in hits.sortedBy { it.range.first }) {
+    for (h in hits.sortedWith(compareBy<Hit> { it.range.first }.thenByDescending { it.range.last })) {
         if (h.range.first < pos) continue
         val before = text.substring(pos, h.range.first)
         if (before.isNotBlank()) out += Block.Text(before.trim('\n'))
@@ -125,6 +140,9 @@ private fun AnnotatedString.Builder.appendInline(s: String, codeBg: androidx.com
 class FileActions(
     val save: (name: String, mime: String, data: ByteArray) -> Unit,
     val share: (name: String, mime: String, data: ByteArray) -> Unit,
+    val open: (name: String, mime: String, data: ByteArray) -> Unit = share,
+    /** Téléchargement d'un fichier du serveur (type Hermes Web) ; null si indisponible. */
+    val loadRemote: (suspend (path: String) -> Pair<String, ByteArray>)? = null,
 )
 
 @Composable
@@ -137,11 +155,7 @@ fun AssistantContent(text: String, actions: FileActions) {
                 is Block.Text -> SelectionContainer { Text(markdownToAnnotated(b.text, codeBg), style = MaterialTheme.typography.bodyLarge) }
                 is Block.Code -> CodeBlock(b, actions)
                 is Block.Image -> ImageBlock(b, actions)
-                is Block.ServerFile -> AssistChip(
-                    onClick = {},
-                    label = { Text("Fichier sur le serveur : ${b.path.substringAfterLast('/')}") },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null) },
-                )
+                is Block.ServerFile -> ServerFileBlock(b.path, actions)
             }
         }
     }
@@ -193,6 +207,75 @@ private fun ImageBlock(b: Block.Image, actions: FileActions) {
             val name = "hermes_${System.currentTimeMillis()}.${Files.extensionFor(mime)}"
             IconButton(onClick = { actions.save(name, mime, bytes) }) { Icon(Icons.Default.Download, "Enregistrer") }
             IconButton(onClick = { actions.share(name, mime, bytes) }) { Icon(Icons.Default.Share, "Partager") }
+        }
+    }
+}
+
+
+private val imageExt = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
+
+/** Fichier produit par l'agent sur le serveur : aperçu (images) et boutons Enregistrer / Ouvrir / Partager. */
+@Composable
+private fun ServerFileBlock(path: String, actions: FileActions) {
+    val name = path.substringAfterLast('/').ifBlank { "fichier" }
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val loader = actions.loadRemote
+    if (loader == null) {
+        AssistChip(onClick = {}, label = { Text("Fichier sur le serveur : $name") },
+            leadingIcon = { Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null) })
+        return
+    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var data by androidx.compose.runtime.remember(path) { androidx.compose.runtime.mutableStateOf<Pair<String, ByteArray>?>(null) }
+    var loading by androidx.compose.runtime.remember(path) { androidx.compose.runtime.mutableStateOf(false) }
+    var error by androidx.compose.runtime.remember(path) { androidx.compose.runtime.mutableStateOf<String?>(null) }
+
+    fun withData(action: (String, ByteArray) -> Unit) {
+        data?.let { (m, d) -> action(m, d); return }
+        if (loading) return
+        loading = true; error = null
+        scope.launch {
+            try {
+                val r = loader(path)
+                data = r
+                action(r.first, r.second)
+            } catch (e: Exception) {
+                error = e.message ?: "Téléchargement impossible"
+            } finally { loading = false }
+        }
+    }
+
+    if (ext in imageExt) {
+        androidx.compose.runtime.LaunchedEffect(path) { if (data == null) withData { _, _ -> } }
+    }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp)
+    ) {
+        val bmp = androidx.compose.runtime.remember(data) {
+            data?.takeIf { it.first.startsWith("image/") || ext in imageExt }?.second?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+        }
+        if (bmp != null) {
+            Image(bmp, name, contentScale = ContentScale.FillWidth,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(8.dp)))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null)
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 2)
+                val sub = when {
+                    loading -> "Téléchargement…"
+                    error != null -> error!!
+                    data != null -> "${data!!.second.size / 1024} Ko"
+                    else -> "Fichier sur le serveur"
+                }
+                Text(sub, style = MaterialTheme.typography.labelSmall,
+                    color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = { withData { m, d -> actions.save(name, m, d) } }) { Icon(Icons.Default.Download, "Enregistrer") }
+            IconButton(onClick = { withData { m, d -> actions.open(name, m, d) } }) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, "Ouvrir")
+            }
+            IconButton(onClick = { withData { m, d -> actions.share(name, m, d) } }) { Icon(Icons.Default.Share, "Partager") }
         }
     }
 }
