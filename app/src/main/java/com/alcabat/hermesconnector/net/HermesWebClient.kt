@@ -202,6 +202,7 @@ class HermesWebClient(
     /** Garantit une connexion ouverte (login + nouveau ticket à chaque ouverture). */
     suspend fun ensureConnected() = connectMutex.withLock {
         if (state.value is WebState.Connected && socket != null) return@withLock
+        lastDisconnect = null
         _state.value = WebState.Connecting
         try {
             if (!loggedIn) login()
@@ -234,16 +235,19 @@ class HermesWebClient(
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) { if (gen == generation) onText(bytes.utf8(), ready) }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                val why = if (reason.isNotBlank()) " : ${reason.take(200)}" else ""
                 val msg = when (code) {
-                    4401 -> "Authentification WebSocket refusée"
-                    4403 -> "Accès WebSocket interdit"
-                    else -> "Connexion fermée ($code)"
+                    4401 -> "WebSocket fermée par le serveur — authentification refusée (code 4401$why)"
+                    4403 -> "WebSocket fermée par le serveur — accès interdit (code 4403$why)"
+                    else -> "WebSocket fermée par le serveur (code $code$why)"
                 }
+                lastDisconnect = msg
                 opened.completeExceptionally(HermesWebException(msg, code))
                 if (gen == generation) drop(msg)
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val msg = if (response != null) "WebSocket refusé (HTTP ${response.code})" else "Connexion perdue — " + NetErrors.describe(t)
+                lastDisconnect = msg
                 opened.completeExceptionally(HermesWebException(msg, response?.code))
                 if (gen == generation) drop(msg)
             }
@@ -253,8 +257,21 @@ class HermesWebClient(
         lastInbound = System.currentTimeMillis()
         // gateway.ready décide du contrat ; un ancien serveur peut ne pas l'émettre (→ legacy).
         val canonical = withTimeoutOrNull(8_000) { ready.await() } ?: false
+        // La socket a pu être fermée pendant l'attente de gateway.ready : ne pas se déclarer connecté.
+        if (socket !== ws || gen != generation) {
+            throw HermesWebException(lastDisconnect ?: "WebSocket fermée juste après l'ouverture")
+        }
+        readyReceived = ready.isCompleted
         _state.value = WebState.Connected(canonical)
     }
+
+    /** Dernière cause de déconnexion (code / motif de fermeture), pour le diagnostic. */
+    @Volatile var lastDisconnect: String? = null
+        private set
+
+    /** gateway.ready reçu sur la connexion courante (sinon le contrat legacy est supposé). */
+    @Volatile var readyReceived = false
+        private set
 
     private fun drop(message: String) {
         heartbeatJob?.cancel()
@@ -333,7 +350,7 @@ class HermesWebClient(
 
     private fun advertiseCapabilities() {
         scope.launch {
-            runCatching { request("client.capabilities", buildJsonObject { put("server_requests", true) }, 15_000) }
+            runCatching { request("client.capabilities", buildJsonObject { put("server_requests", true) }, 15_000, reconnect = false) }
         }
     }
 
@@ -354,8 +371,15 @@ class HermesWebClient(
     }
 
     /** Appel JSON-RPC. Un timeout ne prouve pas que le serveur n'a rien exécuté. */
-    suspend fun request(method: String, params: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 120_000): JsonElement {
-        val ws = socket ?: throw HermesWebException("Non connecté")
+    suspend fun request(
+        method: String,
+        params: JsonObject = JsonObject(emptyMap()),
+        timeoutMs: Long = 120_000,
+        reconnect: Boolean = true,
+    ): JsonElement {
+        // Rien n'a encore été envoyé : se reconnecter (nouveau ticket) est sans risque de doublon.
+        if (socket == null && reconnect) ensureConnected()
+        val ws = socket ?: throw HermesWebException("Non connecté au serveur" + (lastDisconnect?.let { " — $it" } ?: ""))
         val id = "a${nextId.incrementAndGet()}"
         val deferred = CompletableDeferred<JsonElement>()
         pending[id] = deferred

@@ -221,12 +221,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val auth = (st["auth_required"] as? JsonPrimitive)?.contentOrNull ?: "?"
             c.ensureConnected()
             val canonical = c.isCanonical
-            val count = runCatching { HermesWebBackend(c).listSessions(200).size }.getOrNull()
-            ConnectionTest(true, buildString {
+            val ready = c.readyReceived
+            // Un vrai appel RPC, puis une courte attente : vérifie que le serveur garde la socket ouverte.
+            val list = runCatching { HermesWebBackend(c).listSessions(200).size }
+            delay(3000)
+            val stillOpen = c.state.value is WebState.Connected
+            val ok = list.isSuccess && stillOpen
+            ConnectionTest(ok, buildString {
                 append("Serveur joignable (authentification requise : $auth)\n")
-                append("Connexion et WebSocket OK\n")
+                append("Connexion et ouverture WebSocket OK\n")
                 append("Contrat : ${if (canonical) "canonical (hermes-gateway-v1)" else "legacy"}")
-                if (count != null) append("\nSessions visibles : $count")
+                if (!ready) append(" — ⚠️ gateway.ready non reçu")
+                list.onSuccess { append("\nSessions visibles : $it") }
+                list.onFailure { append("\n❌ Appel session.list : ${it.message}") }
+                if (!stillOpen) append("\n❌ Le serveur a fermé le WebSocket : ${c.lastDisconnect ?: "motif inconnu"}")
                 if (p.baseUrl.trim().startsWith("http://") && p.connectionMode == ConnectionMode.DIRECT) {
                     append("\n⚠️ HTTP non chiffré : utilisez HTTPS ou le tunnel WireGuard hors du réseau local.")
                 }

@@ -30,7 +30,7 @@ import org.junit.Test
 import java.util.Collections
 
 /** Faux serveur web Hermes : login cookie, ticket à usage unique, WebSocket JSON-RPC. */
-class FakeHermes(private val canonical: Boolean) : Dispatcher() {
+class FakeHermes(private val canonical: Boolean, private val closeAfterOpen: Boolean = false) : Dispatcher() {
     val calls: MutableList<JsonObject> = Collections.synchronizedList(mutableListOf())
     val tickets = mutableSetOf<String>()
     var origins = mutableListOf<String?>()
@@ -71,6 +71,7 @@ class FakeHermes(private val canonical: Boolean) : Dispatcher() {
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             ws = webSocket
+            if (closeAfterOpen) { webSocket.close(4401, "ticket invalide"); return }
             send(event("gateway.ready", """{"skin":{},"change_events":true,"replay_epoch":"e1","heartbeat":false,"session_authority":$canonical}"""))
         }
 
@@ -116,8 +117,8 @@ class HermesWebClientTest {
     private lateinit var server: MockWebServer
     private lateinit var fake: FakeHermes
 
-    private fun start(canonical: Boolean) {
-        fake = FakeHermes(canonical)
+    private fun start(canonical: Boolean, closeAfterOpen: Boolean = false) {
+        fake = FakeHermes(canonical, closeAfterOpen)
         server = MockWebServer().apply { dispatcher = fake; start() }
     }
 
@@ -185,6 +186,15 @@ class HermesWebClientTest {
 
     @Test fun legacyFlow() = runFlow(canonical = false)
     @Test fun canonicalFlow() = runFlow(canonical = true)
+
+    @Test fun serverClosesRightAfterOpen() = runBlocking {
+        start(false, closeAfterOpen = true)
+        val client = HermesWebClient(server.url("/").toString(), "u", "p")
+        val e = runCatching { client.ensureConnected() }.exceptionOrNull()
+        assertTrue("doit échouer au lieu de se dire connecté", e is HermesWebException)
+        assertTrue(e!!.message, e.message!!.contains("4401") && e.message!!.contains("ticket invalide"))
+        assertFalse(client.state.value is com.alcabat.hermesconnector.net.WebState.Connected)
+    }
 
     @Test fun badPassword() = runBlocking {
         start(false)
