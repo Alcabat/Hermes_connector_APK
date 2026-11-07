@@ -122,3 +122,23 @@ class HermesClientTest {
         assertEquals(Block.ServerFile("/tmp/rapport.pdf"), blocks[4])
     }
 }
+
+class NetErrorsTest {
+    @Test fun refused() {
+        val e = java.net.ConnectException("Failed to connect to /192.168.1.50:9119").apply {
+            initCause(java.net.ConnectException("failed to connect to /192.168.1.50 (port 9119): connect failed: ECONNREFUSED (Connection refused)"))
+        }
+        val d = com.alcabat.hermesconnector.net.NetErrors.describe(e)
+        assertTrue(d, d.startsWith("Connexion refusée (192.168.1.50:9119)"))
+    }
+    @Test fun timeout() {
+        val e = java.net.SocketTimeoutException("failed to connect to /192.168.1.50 (port 9119) from /192.168.1.30 (port 57130) after 15000ms")
+        val d = com.alcabat.hermesconnector.net.NetErrors.describe(e)
+        assertTrue(d, d.startsWith("Délai dépassé (192.168.1.50:9119)"))
+    }
+    @Test fun refusedRealServer() {
+        val port = java.net.ServerSocket(0).use { it.localPort } // port libre, plus personne n'écoute
+        val e = runCatching { java.net.Socket("127.0.0.1", port).close() }.exceptionOrNull()!!
+        assertTrue(com.alcabat.hermesconnector.net.NetErrors.describe(e).startsWith("Connexion refusée"))
+    }
+}

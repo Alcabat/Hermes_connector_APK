@@ -79,7 +79,7 @@ class HermesClient {
             }
             ConnectionTest(true, sb.toString())
         } catch (e: IOException) {
-            ConnectionTest(false, sb.append("Erreur réseau : ${e.message ?: e.javaClass.simpleName}").toString())
+            ConnectionTest(false, sb.append("Erreur réseau — " + NetErrors.describe(e)).toString())
         } catch (e: IllegalArgumentException) {
             ConnectionTest(false, "URL invalide : ${e.message}")
         }
@@ -172,7 +172,7 @@ class HermesClient {
                 trySend(StreamEvent.Done)
             }
         } catch (e: IOException) {
-            if (!call.isCanceled()) trySend(StreamEvent.Failure("Erreur réseau : ${e.message ?: e.javaClass.simpleName}"))
+            if (!call.isCanceled()) trySend(StreamEvent.Failure("Erreur réseau — " + NetErrors.describe(e)))
         } catch (e: IllegalArgumentException) {
             trySend(StreamEvent.Failure("URL invalide : ${e.message}"))
         }

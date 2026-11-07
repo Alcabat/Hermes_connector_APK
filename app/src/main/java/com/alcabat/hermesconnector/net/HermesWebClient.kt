@@ -152,7 +152,7 @@ class HermesWebClient(
                 r.jsonBody() ?: throw HermesWebException("Réponse /api/status illisible.")
             }
         } catch (e: IOException) {
-            throw HermesWebException("Serveur injoignable : ${e.message ?: e.javaClass.simpleName}")
+            throw HermesWebException("Serveur injoignable — " + NetErrors.describe(e))
         }
     }
 
@@ -180,7 +180,7 @@ class HermesWebClient(
             }
             loggedIn = true
         } catch (e: IOException) {
-            throw HermesWebException("Erreur réseau : ${e.message ?: e.javaClass.simpleName}")
+            throw HermesWebException("Erreur réseau — " + NetErrors.describe(e))
         }
     }
 
@@ -215,7 +215,7 @@ class HermesWebClient(
             _state.value = WebState.Failed(e.message ?: "Erreur")
             throw e
         } catch (e: IOException) {
-            val msg = "Erreur réseau : ${e.message ?: e.javaClass.simpleName}"
+            val msg = "Erreur réseau — " + NetErrors.describe(e)
             _state.value = WebState.Failed(msg)
             throw HermesWebException(msg)
         }
@@ -243,7 +243,7 @@ class HermesWebClient(
                 if (gen == generation) drop(msg)
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val msg = if (response != null) "WebSocket refusé (HTTP ${response.code})" else "Connexion perdue : ${t.message ?: t.javaClass.simpleName}"
+                val msg = if (response != null) "WebSocket refusé (HTTP ${response.code})" else "Connexion perdue — " + NetErrors.describe(t)
                 opened.completeExceptionally(HermesWebException(msg, response?.code))
                 if (gen == generation) drop(msg)
             }
