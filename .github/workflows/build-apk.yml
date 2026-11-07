@@ -1,0 +1,52 @@
+name: Build APK
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Installer la plateforme Android 17 (API 37)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: Tests unitaires
+        run: ./gradlew testDebugUnitTest
+
+      - name: Compiler les APK
+        run: ./gradlew assembleRelease assembleDebug
+
+      - name: Renommer
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/HermesConnector-release.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/HermesConnector-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HermesConnector-apk
+          path: dist/*.apk
+
+      - name: Publier la release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk

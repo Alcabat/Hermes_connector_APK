@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hermes Agent est généralement servi en HTTP simple sur le LAN ou à travers le tunnel
+     WireGuard (déjà chiffré). Le trafic en clair est donc autorisé. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

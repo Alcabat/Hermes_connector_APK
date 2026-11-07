@@ -1,0 +1,58 @@
+package com.alcabat.hermesconnector.data
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+class ProfileRepository(context: Context) {
+    private val prefs = context.getSharedPreferences("profiles", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private val _profiles = MutableStateFlow(load())
+    val profiles: StateFlow<List<Profile>> = _profiles.asStateFlow()
+
+    private val _activeId = MutableStateFlow(prefs.getString("active", null) ?: _profiles.value.firstOrNull()?.id)
+    val activeId: StateFlow<String?> = _activeId.asStateFlow()
+
+    private fun load(): List<Profile> {
+        val raw = prefs.getString("list", null) ?: return emptyList()
+        return try {
+            json.decodeFromString<List<Profile>>(raw).map {
+                it.copy(apiKey = SecretBox.decrypt(it.apiKey), wireGuardConfig = SecretBox.decrypt(it.wireGuardConfig))
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun persist(list: List<Profile>) {
+        val stored = list.map {
+            it.copy(apiKey = SecretBox.encrypt(it.apiKey), wireGuardConfig = SecretBox.encrypt(it.wireGuardConfig))
+        }
+        prefs.edit().putString("list", json.encodeToString(stored)).apply()
+        _profiles.value = list
+    }
+
+    fun get(id: String?): Profile? = _profiles.value.firstOrNull { it.id == id }
+
+    fun upsert(profile: Profile) {
+        val list = _profiles.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == profile.id }
+        if (idx >= 0) list[idx] = profile else list.add(profile)
+        persist(list)
+        if (_activeId.value == null) setActive(profile.id)
+    }
+
+    fun delete(id: String) {
+        persist(_profiles.value.filterNot { it.id == id })
+        if (_activeId.value == id) setActive(_profiles.value.firstOrNull()?.id)
+    }
+
+    fun setActive(id: String?) {
+        prefs.edit().putString("active", id).apply()
+        _activeId.value = id
+    }
+}

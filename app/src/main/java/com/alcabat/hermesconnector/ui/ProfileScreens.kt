@@ -1,0 +1,258 @@
+package com.alcabat.hermesconnector.ui
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.alcabat.hermesconnector.data.ConnectionMode
+import com.alcabat.hermesconnector.data.Profile
+import com.alcabat.hermesconnector.util.Files
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfilesScreen(vm: ChatViewModel) {
+    val profiles by vm.profiles.collectAsState()
+    val active by vm.activeProfile.collectAsState()
+    var confirmDelete by remember { mutableStateOf<Profile?>(null) }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Profils Hermes") },
+                navigationIcon = { IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour") } },
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { vm.navigate(Screen.EditProfile(Profile(name = "Profil ${profiles.size + 1}"), true)) },
+                icon = { Icon(Icons.Default.Add, null) }, text = { Text("Ajouter") },
+            )
+        },
+    ) { pad ->
+        LazyColumn(Modifier.fillMaxSize().padding(pad).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(profiles, key = { it.id }) { p ->
+                Card(onClick = { vm.selectProfile(p.id); vm.navigate(Screen.Chat) }, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = p.id == active?.id, onClick = { vm.selectProfile(p.id) })
+                        Column(Modifier.weight(1f)) {
+                            Text(p.name, style = MaterialTheme.typography.titleMedium)
+                            Text(p.apiRoot(), style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                (if (p.connectionMode == ConnectionMode.WIREGUARD) "🔐 WireGuard" else "🏠 Direct / LAN") +
+                                    (if (p.hermesProfile.isNotBlank()) " · profil « ${p.hermesProfile} »" else "") + " · ${p.model}",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        IconButton(onClick = { vm.navigate(Screen.EditProfile(p, false)) }) { Icon(Icons.Default.Edit, "Modifier") }
+                        IconButton(onClick = { confirmDelete = p }) { Icon(Icons.Default.Delete, "Supprimer") }
+                    }
+                }
+            }
+        }
+    }
+    confirmDelete?.let { p ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Supprimer « ${p.name} » ?") },
+            text = { Text("Le profil et ses conversations locales seront supprimés.") },
+            confirmButton = { TextButton(onClick = { vm.deleteProfile(p); confirmDelete = null }) { Text("Supprimer") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Annuler") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
+    val ctx = LocalContext.current
+    var p by remember(initial.id) { mutableStateOf(initial) }
+    var showKey by remember { mutableStateOf(false) }
+    val testing by vm.testing.collectAsState()
+    val test by vm.testResult.collectAsState()
+    val hasOthers = vm.profiles.collectAsState().value.isNotEmpty()
+
+    val confPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val text = runCatching { Files.readText(ctx, uri) }.getOrDefault("")
+            p = p.copy(wireGuardConfig = text)
+            vm.wireGuard.validate(text)?.let { vm.showToast("Config invalide : $it") }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(if (isNew) "Nouveau profil" else "Modifier le profil") },
+                navigationIcon = {
+                    if (hasOthers) IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour") }
+                },
+                actions = { TextButton(onClick = { vm.saveProfile(p) }, enabled = p.name.isNotBlank() && p.baseUrl.isNotBlank()) { Text("Enregistrer") } },
+            )
+        },
+    ) { pad ->
+        Column(
+            Modifier.fillMaxSize().padding(pad).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedTextField(p.name, { p = p.copy(name = it) }, label = { Text("Nom du profil") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                p.baseUrl, { p = p.copy(baseUrl = it.trim()) },
+                label = { Text("URL du serveur Hermes") },
+                supportingText = { Text("ex. http://192.168.1.20:8642 (LAN) ou http://10.8.0.1:8642 (via WireGuard)") },
+                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                p.apiKey, { p = p.copy(apiKey = it) },
+                label = { Text("Clé API (API_SERVER_KEY)") }, singleLine = true,
+                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showKey = !showKey }) {
+                        Icon(if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Afficher")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                p.hermesProfile, { p = p.copy(hermesProfile = it.trim()) },
+                label = { Text("Profil Hermes (optionnel)") },
+                supportingText = { Text("Profil secondaire multiplexé par la gateway (/p/<profil>). Vide = profil par défaut.") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                p.model, { p = p.copy(model = it.trim()) },
+                label = { Text("Modèle") },
+                supportingText = { Text("« hermes-agent » = modèle configuré sur la gateway") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                p.systemPrompt, { p = p.copy(systemPrompt = it) },
+                label = { Text("Instructions système (optionnel)") }, minLines = 2, modifier = Modifier.fillMaxWidth(),
+            )
+            SwitchRow("Continuité de session côté serveur", "Envoie X-Hermes-Session-Id : Hermes reprend l'historique depuis sa base au lieu de l'historique local (requêtes plus légères).", p.serverSession) {
+                p = p.copy(serverSession = it)
+            }
+            SwitchRow("Afficher le raisonnement", "Affiche reasoning_content quand le modèle en fournit.", p.showReasoning) {
+                p = p.copy(showReasoning = it)
+            }
+
+            Text("Connexion", style = MaterialTheme.typography.titleMedium)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = p.connectionMode == ConnectionMode.DIRECT,
+                    onClick = { p = p.copy(connectionMode = ConnectionMode.DIRECT) },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("Local / direct") }
+                SegmentedButton(
+                    selected = p.connectionMode == ConnectionMode.WIREGUARD,
+                    onClick = { p = p.copy(connectionMode = ConnectionMode.WIREGUARD) },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("WireGuard VPN") }
+            }
+            if (p.connectionMode == ConnectionMode.DIRECT) {
+                Text(
+                    "Connexion directe : réseau local, ou VPN déjà actif sur le téléphone (application WireGuard officielle, Tailscale…).",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Text(
+                    "Tunnel WireGuard intégré : collez ou importez le fichier .conf du pair (sections [Interface] et [Peer]). " +
+                        "Le tunnel s'ouvre automatiquement à l'utilisation du profil.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(onClick = { confPicker.launch(arrayOf("*/*")) }) {
+                    Icon(Icons.Default.FileOpen, null); Spacer(Modifier.size(8.dp)); Text("Importer un fichier .conf")
+                }
+                OutlinedTextField(
+                    p.wireGuardConfig, { p = p.copy(wireGuardConfig = it) },
+                    label = { Text("Configuration WireGuard") },
+                    placeholder = { Text("[Interface]\nPrivateKey = …\nAddress = 10.8.0.2/32\n\n[Peer]\nPublicKey = …\nEndpoint = mon.domaine:51820\nAllowedIPs = 10.8.0.0/24") },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                    minLines = 8, modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { vm.testConnection(p) }, enabled = !testing) { Text("Tester la connexion") }
+                if (testing) { Spacer(Modifier.size(12.dp)); CircularProgressIndicator(Modifier.size(24.dp)) }
+            }
+            test?.let {
+                Card {
+                    Text(
+                        (if (it.ok) "✅ " else "❌ ") + it.details,
+                        modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            Button(onClick = { vm.saveProfile(p) }, enabled = p.name.isNotBlank() && p.baseUrl.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                Text("Enregistrer")
+            }
+            Spacer(Modifier.size(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked, onChange)
+    }
+}

@@ -1,0 +1,98 @@
+package com.alcabat.hermesconnector
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import com.alcabat.hermesconnector.ui.ChatScreen
+import com.alcabat.hermesconnector.ui.ChatViewModel
+import com.alcabat.hermesconnector.ui.FileActions
+import com.alcabat.hermesconnector.ui.HermesTheme
+import com.alcabat.hermesconnector.ui.ProfileEditScreen
+import com.alcabat.hermesconnector.ui.ProfilesScreen
+import com.alcabat.hermesconnector.ui.Screen
+import com.alcabat.hermesconnector.util.Files
+
+class MainActivity : ComponentActivity() {
+    private val vm: ChatViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (savedInstanceState == null) handleShare(intent)
+
+        setContent {
+            HermesTheme {
+                val screen by vm.screen.collectAsState()
+                val toast by vm.toast.collectAsState()
+                val needVpn by vm.needVpnPermission.collectAsState()
+
+                val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+                    vm.onVpnPermissionResult(r.resultCode == RESULT_OK)
+                }
+                LaunchedEffect(needVpn) {
+                    if (needVpn) {
+                        val i = vm.wireGuard.permissionIntent()
+                        if (i != null) vpnLauncher.launch(i) else vm.onVpnPermissionResult(true)
+                    }
+                }
+                LaunchedEffect(toast) {
+                    toast?.let { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show(); vm.consumeToast() }
+                }
+
+                val actions = remember {
+                    FileActions(
+                        save = { name, mime, data ->
+                            runCatching { Files.saveToDownloads(this, name, mime, data) }
+                                .onSuccess { vm.showToast("Enregistré dans Téléchargements/Hermes/$name") }
+                                .onFailure { vm.showToast("Échec de l'enregistrement : ${it.message}") }
+                        },
+                        share = { name, mime, data ->
+                            runCatching { Files.share(this, name, mime, data) }.onFailure { vm.showToast("Partage impossible : ${it.message}") }
+                        },
+                    )
+                }
+
+                BackHandler(enabled = screen != Screen.Chat) { vm.back() }
+                when (val s = screen) {
+                    Screen.Chat -> ChatScreen(vm, actions)
+                    Screen.Profiles -> ProfilesScreen(vm)
+                    is Screen.EditProfile -> ProfileEditScreen(vm, s.profile, s.isNew)
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    /** Fichiers partagés depuis une autre application → ajoutés en pièces jointes. */
+    private fun handleShare(intent: Intent?) {
+        intent ?: return
+        val uris: List<Uri> = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(
+                if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            )
+            Intent.ACTION_SEND_MULTIPLE ->
+                if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                else @Suppress("DEPRECATION") intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            else -> emptyList()
+        }
+        if (uris.isNotEmpty()) vm.addAttachments(uris)
+    }
+}
