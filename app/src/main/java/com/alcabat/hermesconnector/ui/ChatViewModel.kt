@@ -11,12 +11,21 @@ import com.alcabat.hermesconnector.data.ConnectionMode
 import com.alcabat.hermesconnector.data.Conversation
 import com.alcabat.hermesconnector.data.Profile
 import com.alcabat.hermesconnector.data.Role
+import com.alcabat.hermesconnector.data.ServerType
 import com.alcabat.hermesconnector.net.ConnectionTest
+import com.alcabat.hermesconnector.net.GatewayEvent
+import com.alcabat.hermesconnector.net.HermesWebBackend
+import com.alcabat.hermesconnector.net.HermesWebClient
+import com.alcabat.hermesconnector.net.HermesWebException
+import com.alcabat.hermesconnector.net.InteractivePrompt
+import com.alcabat.hermesconnector.net.ServerRequest
 import com.alcabat.hermesconnector.net.StreamEvent
+import com.alcabat.hermesconnector.net.WebState
 import com.alcabat.hermesconnector.util.Files
 import com.alcabat.hermesconnector.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +35,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.util.UUID
 
 sealed interface Screen {
     data object Chat : Screen
@@ -77,14 +89,32 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _testing = MutableStateFlow(false)
     val testing = _testing.asStateFlow()
 
+    /** Approbations / clarifications en attente (serveur web Hermes). */
+    private val _prompts = MutableStateFlow<List<InteractivePrompt>>(emptyList())
+    val prompts = _prompts.asStateFlow()
+
+    /** État de la connexion au serveur web Hermes du profil actif. */
+    private val _webState = MutableStateFlow<WebState>(WebState.Disconnected)
+    val webState = _webState.asStateFlow()
+
     private var streamJob: Job? = null
     private var pendingSendAfterVpn = false
+
+    // --- serveur web : une connexion (et un CookieJar) par profil, jamais partagée.
+    private data class WebEntry(val fingerprint: String, val backend: HermesWebBackend, val jobs: List<Job>)
+    private val web = mutableMapOf<String, WebEntry>()
+    private var liveSessionId: String? = null
+    private var executionGeneration: Long? = null
+    private var webAssistantId: String? = null
+    private var reconnecting = false
 
     init {
         viewModelScope.launch {
             activeProfile.collect { p -> reloadConversations(p, selectLatest = true) }
         }
     }
+
+    private val Profile.isWeb get() = serverType == ServerType.WEB
 
     // ---------- Navigation ----------
     fun navigate(s: Screen) { _screen.value = s; _testResult.value = null }
@@ -102,7 +132,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Profils ----------
     fun selectProfile(id: String) {
         if (id == activeProfile.value?.id) return
-        stop()
+        detach()
         profilesRepo.setActive(id)
         val p = profilesRepo.get(id)
         val vpn = vpnState.value
@@ -114,13 +144,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (p.connectionMode == ConnectionMode.WIREGUARD) {
             wireGuard.validate(p.wireGuardConfig)?.let { _toast.value = "WireGuard : $it"; return }
         }
+        if (p.isWeb) runCatching { HermesWebClient.normalizeBase(p.baseUrl) }.onFailure { _toast.value = "URL invalide"; return }
+        // Identifiants modifiés → l'ancienne connexion (et ses cookies) est fermée.
+        web.remove(p.id)?.let { closeEntry(it, logout = true) }
         profilesRepo.upsert(p)
         if (profilesRepo.profiles.value.size == 1) profilesRepo.setActive(p.id)
+        if (p.id == activeProfile.value?.id) viewModelScope.launch { reloadConversations(p, selectLatest = true) }
         _screen.value = Screen.Profiles
     }
 
     fun deleteProfile(p: Profile) {
         viewModelScope.launch { convRepo.deleteForProfile(p.id) }
+        web.remove(p.id)?.let { closeEntry(it, logout = true) }
         profilesRepo.delete(p.id)
         if (profiles.value.isEmpty()) _screen.value = Screen.EditProfile(Profile(name = "Hermes"), true)
     }
@@ -129,26 +164,47 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _testing.value = true
             _testResult.value = null
-            if (p.connectionMode == ConnectionMode.WIREGUARD) {
-                wireGuard.validate(p.wireGuardConfig)?.let {
-                    _testResult.value = ConnectionTest(false, "Configuration WireGuard invalide : $it")
-                    _testing.value = false
-                    return@launch
+            try {
+                if (p.connectionMode == ConnectionMode.WIREGUARD) {
+                    wireGuard.validate(p.wireGuardConfig)?.let {
+                        _testResult.value = ConnectionTest(false, "Configuration WireGuard invalide : $it"); return@launch
+                    }
+                    if (wireGuard.permissionIntent() != null) {
+                        _needVpnPermission.value = true
+                        _testResult.value = ConnectionTest(false, "Autorisez la connexion VPN puis relancez le test."); return@launch
+                    }
+                    if (!wireGuard.connect(p)) {
+                        _testResult.value = ConnectionTest(false, "Échec du tunnel WireGuard : ${(vpnState.value as? VpnState.Error)?.message}"); return@launch
+                    }
                 }
-                if (wireGuard.permissionIntent() != null) {
-                    _needVpnPermission.value = true
-                    _testResult.value = ConnectionTest(false, "Autorisez la connexion VPN puis relancez le test.")
-                    _testing.value = false
-                    return@launch
-                }
-                if (!wireGuard.connect(p)) {
-                    _testResult.value = ConnectionTest(false, "Échec du tunnel WireGuard : ${(vpnState.value as? VpnState.Error)?.message}")
-                    _testing.value = false
-                    return@launch
-                }
+                _testResult.value = if (p.isWeb) testWeb(p) else client.testConnection(p)
+            } finally {
+                _testing.value = false
             }
-            _testResult.value = client.testConnection(p)
-            _testing.value = false
+        }
+    }
+
+    private suspend fun testWeb(p: Profile): ConnectionTest {
+        val c = try { HermesWebClient(p.baseUrl, p.username, p.password) } catch (e: HermesWebException) { return ConnectionTest(false, e.message.orEmpty()) }
+        return try {
+            val st = c.status()
+            val auth = (st["auth_required"] as? JsonPrimitive)?.contentOrNull ?: "?"
+            c.ensureConnected()
+            val canonical = c.isCanonical
+            val count = runCatching { HermesWebBackend(c).listSessions(200).size }.getOrNull()
+            ConnectionTest(true, buildString {
+                append("Serveur joignable (authentification requise : $auth)\n")
+                append("Connexion et WebSocket OK\n")
+                append("Contrat : ${if (canonical) "canonical (hermes-gateway-v1)" else "legacy"}")
+                if (count != null) append("\nSessions visibles : $count")
+                if (p.baseUrl.trim().startsWith("http://") && p.connectionMode == ConnectionMode.DIRECT) {
+                    append("\n⚠️ HTTP non chiffré : utilisez HTTPS ou le tunnel WireGuard hors du réseau local.")
+                }
+            })
+        } catch (e: HermesWebException) {
+            ConnectionTest(false, e.message.orEmpty())
+        } finally {
+            c.close(logout = true)
         }
     }
 
@@ -162,9 +218,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val reason = "Tunnel WireGuard indisponible : ${(vpnState.value as? VpnState.Error)?.message ?: "échec"}"
                 _toast.value = reason
                 if (pendingSendAfterVpn) { pendingSendAfterVpn = false; failDraft(reason) }
-            } else if (pendingSendAfterVpn) {
-                pendingSendAfterVpn = false
-                resumeSend()
+            } else {
+                if (pendingSendAfterVpn) { pendingSendAfterVpn = false; resumeSend() }
+                else if (p.isWeb) reloadConversations(p, selectLatest = false)
             }
         }
     }
@@ -179,9 +235,175 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun vpnReady(p: Profile): Boolean {
+        if (p.connectionMode != ConnectionMode.WIREGUARD) return true
+        val v = vpnState.value
+        return v is VpnState.Up && v.profileId == p.id
+    }
+
+    // ---------- Serveur web ----------
+    private fun fingerprint(p: Profile) = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString()).joinToString("|")
+
+    private fun backendFor(p: Profile): HermesWebBackend {
+        val fp = fingerprint(p)
+        web[p.id]?.let { if (it.fingerprint == fp) return it.backend else closeEntry(it, logout = true) }
+        val backend = HermesWebBackend(HermesWebClient(p.baseUrl, p.username, p.password))
+        val jobs = listOf(
+            viewModelScope.launch { backend.client.events.collect { if (activeProfile.value?.id == p.id) onWebEvent(backend, it) } },
+            viewModelScope.launch { backend.client.serverRequests.collect { onServerRequest(p.id, backend, it) } },
+            viewModelScope.launch {
+                backend.client.state.collect { st ->
+                    if (activeProfile.value?.id == p.id) {
+                        _webState.value = st
+                        if ((st is WebState.Disconnected || st is WebState.Failed) && _streaming.value && liveSessionId != null) reconnectAndReconcile(backend)
+                    }
+                }
+            },
+        )
+        web[p.id] = WebEntry(fp, backend, jobs)
+        return backend
+    }
+
+    private fun closeEntry(e: WebEntry, logout: Boolean) {
+        e.jobs.forEach { it.cancel() }
+        e.backend.client.close(logout)
+    }
+
+    private fun onServerRequest(profileId: String, backend: HermesWebBackend, req: ServerRequest) {
+        val prompt = backend.legacyPrompt(req)
+        if (prompt == null) {
+            // Demande non prise en charge par l'appli : refus explicite pour ne pas bloquer l'agent.
+            backend.client.fail(req.id, -32601, "Non pris en charge par l'application Android : ${req.method}")
+            return
+        }
+        if (activeProfile.value?.id != profileId) return
+        _prompts.update { list -> if (list.any { it.key == prompt.key }) list else list + prompt }
+    }
+
+    private fun updateAssistant(transform: (ChatMessage) -> ChatMessage) {
+        val id = webAssistantId ?: return
+        _current.update { c -> c?.copy(messages = c.messages.map { if (it.id == id) transform(it) else it }) }
+    }
+
+    private fun ensureAssistant(): String {
+        webAssistantId?.let { id -> if (_current.value?.messages?.any { it.id == id } == true) return id }
+        val m = ChatMessage(role = Role.ASSISTANT, content = "")
+        _current.update { c -> c?.copy(messages = c.messages + m) }
+        webAssistantId = m.id
+        return m.id
+    }
+
+    private fun str(e: GatewayEvent, k: String) = (e.payload[k] as? JsonPrimitive)?.contentOrNull
+
+    private fun onWebEvent(backend: HermesWebBackend, e: GatewayEvent) {
+        val sid = liveSessionId
+        if (e.type == "sessions.changed") { viewModelScope.launch { refreshRemoteList(backend) }; return }
+        if (sid == null || (e.sessionId != null && e.sessionId != sid)) return
+        e.executionGeneration?.let { g -> if (g >= (executionGeneration ?: -1)) executionGeneration = g }
+        when (e.type) {
+            "message.start" -> { _streaming.value = true; ensureAssistant() }
+            "message.delta" -> {
+                val t = str(e, "text") ?: return
+                ensureAssistant(); updateAssistant { it.copy(content = it.content + t) }; _activity.value = null
+            }
+            "reasoning.delta", "thinking.delta" -> {
+                val t = str(e, "text") ?: return
+                ensureAssistant(); updateAssistant { it.copy(reasoning = it.reasoning + t) }
+            }
+            "tool.start" -> _activity.value = "🔧 " + listOfNotNull(str(e, "name"), str(e, "context")?.take(80)).joinToString(" · ")
+            "tool.progress" -> _activity.value = "🔧 " + (str(e, "message") ?: str(e, "name").orEmpty())
+            "tool.complete" -> _activity.value = "Hermes réfléchit…"
+            "status.update" -> str(e, "text")?.let { _activity.value = it }
+            "message.complete" -> {
+                val final = str(e, "text")
+                val err = str(e, "error") ?: str(e, "failure_reason")?.takeIf { str(e, "status") == "error" }
+                ensureAssistant()
+                updateAssistant {
+                    var content = if (!final.isNullOrBlank()) final else it.content
+                    if (err != null) content = (content + "\n\n⚠️ $err").trim()
+                    it.copy(content = content, reasoning = str(e, "reasoning") ?: it.reasoning, error = err != null && content.startsWith("⚠️"))
+                }
+                finishWebTurn()
+            }
+            "error" -> {
+                ensureAssistant()
+                updateAssistant { it.copy(content = (it.content + "\n\n⚠️ " + (str(e, "message") ?: "Erreur")).trim(), error = it.content.isBlank()) }
+                finishWebTurn()
+            }
+            "approval.request", "clarify.request" -> {
+                backend.canonicalPrompt(e.type, sid, e.payload, e.executionGeneration ?: executionGeneration)?.let { p ->
+                    _prompts.update { l -> if (l.any { it.key == p.key }) l else l + p }
+                }
+            }
+            "approval.cancelled" -> {
+                val ids = (e.payload["request_ids"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+                _prompts.update { l -> l.filterNot { it.key in ids || (ids.isEmpty() && it.kind == InteractivePrompt.Kind.APPROVAL) } }
+            }
+            "request.cancel" -> str(e, "id")?.let { id -> _prompts.update { l -> l.filterNot { it.key == id } } }
+            "session.title" -> str(e, "title")?.let { t -> _current.update { it?.copy(title = t) } }
+            else -> if (e.type.endsWith(".settled")) str(e, "prompt_id")?.let { id -> _prompts.update { l -> l.filterNot { it.key == id } } }
+        }
+    }
+
+    private fun finishWebTurn() {
+        _streaming.value = false
+        _activity.value = null
+        webAssistantId = null
+        // Une réponse vide (ex. interruption) ne laisse pas de bulle vide.
+        _current.update { c -> c?.copy(messages = c.messages.filterNot { it.role == Role.ASSISTANT && it.content.isBlank() && it.reasoning.isBlank() }) }
+    }
+
+    /** Après une coupure : nouveau ticket, reprise de la session et resynchronisation du transcript — sans renvoyer de prompt. */
+    private fun reconnectAndReconcile(backend: HermesWebBackend) {
+        if (reconnecting) return
+        reconnecting = true
+        viewModelScope.launch {
+            _activity.value = "Connexion perdue — reconnexion…"
+            var attempt = 0
+            while (attempt < 5 && liveSessionId != null) {
+                delay(1000L shl attempt)
+                try {
+                    val s = backend.resume(liveSessionId!!)
+                    liveSessionId = s.sessionId
+                    executionGeneration = s.executionGeneration
+                    _current.update { it?.copy(messages = s.messages) }
+                    webAssistantId = null
+                    _prompts.value = s.prompts
+                    if (s.running) { _activity.value = "Hermes travaille…"; ensureAssistant() } else finishWebTurn()
+                    break
+                } catch (e: HermesWebException) {
+                    attempt++
+                    if (attempt >= 5) {
+                        finishWebTurn()
+                        _toast.value = "Reconnexion impossible : ${e.message}"
+                    }
+                }
+            }
+            reconnecting = false
+        }
+    }
+
+    private suspend fun refreshRemoteList(backend: HermesWebBackend) {
+        val p = activeProfile.value ?: return
+        try {
+            _conversations.value = backend.listSessions().map {
+                Conversation(id = it.id, profileId = p.id, title = it.title, serverSessionId = it.id, remote = true, updatedAt = it.startedAt)
+            }
+        } catch (e: HermesWebException) {
+            _toast.value = e.message
+        }
+    }
+
     // ---------- Conversations ----------
     private suspend fun reloadConversations(p: Profile?, selectLatest: Boolean) {
         if (p == null) { _conversations.value = emptyList(); _current.value = null; return }
+        if (p.isWeb) {
+            _webState.value = web[p.id]?.backend?.client?.state?.value ?: WebState.Disconnected
+            if (_current.value?.profileId != p.id || selectLatest) newWebConversation(p)
+            _conversations.value = emptyList()
+            if (vpnReady(p)) refreshRemoteList(backendFor(p))
+            return
+        }
         val list = convRepo.list(p.id)
         _conversations.value = list
         if (selectLatest || _current.value?.profileId != p.id) {
@@ -189,17 +411,57 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun newConversation() {
-        val p = activeProfile.value ?: return
-        stop()
-        _current.value = Conversation(profileId = p.id)
-        _pending.value = emptyList()
+    private fun newWebConversation(p: Profile) {
+        liveSessionId = null; executionGeneration = null; webAssistantId = null
+        _prompts.value = emptyList()
+        _current.value = Conversation(profileId = p.id, remote = true)
     }
 
-    fun openConversation(c: Conversation) { stop(); _current.value = c }
+    fun refreshConversations() {
+        val p = activeProfile.value ?: return
+        viewModelScope.launch { if (p.isWeb) refreshRemoteList(backendFor(p)) else reloadConversations(p, selectLatest = false) }
+    }
+
+    fun newConversation() {
+        val p = activeProfile.value ?: return
+        detach()
+        _pending.value = emptyList()
+        if (p.isWeb) newWebConversation(p) else _current.value = Conversation(profileId = p.id)
+    }
+
+    fun openConversation(c: Conversation) {
+        detach()
+        if (!c.remote) { _current.value = c; return }
+        val p = activeProfile.value ?: return
+        _current.value = c.copy(messages = emptyList())
+        _activity.value = "Chargement de la conversation…"
+        streamJob = viewModelScope.launch {
+            try {
+                val s = backendFor(p).resume(c.serverSessionId ?: c.id)
+                liveSessionId = s.sessionId
+                executionGeneration = s.executionGeneration
+                _current.value = c.copy(messages = s.messages, serverSessionId = s.storedId)
+                _prompts.value = s.prompts
+                if (s.running) { _streaming.value = true; _activity.value = "Hermes travaille…"; ensureAssistant() } else _activity.value = null
+            } catch (e: HermesWebException) {
+                _activity.value = null
+                _toast.value = e.message
+            }
+        }
+    }
 
     fun deleteConversation(c: Conversation) {
         viewModelScope.launch {
+            if (c.remote) {
+                val p = activeProfile.value ?: return@launch
+                try {
+                    val b = backendFor(p)
+                    b.delete(c.serverSessionId ?: c.id)
+                    if (_current.value?.id == c.id) newWebConversation(p)
+                    refreshRemoteList(b)
+                } catch (e: HermesWebException) { _toast.value = e.message }
+                return@launch
+            }
             convRepo.delete(c.id)
             if (_current.value?.id == c.id) _current.value = null
             reloadConversations(activeProfile.value, selectLatest = _current.value == null)
@@ -207,20 +469,45 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun renameConversation(c: Conversation, title: String) {
-        val updated = c.copy(title = title.ifBlank { c.title })
+        if (title.isBlank()) return
         viewModelScope.launch {
+            if (c.remote) {
+                val p = activeProfile.value ?: return@launch
+                try {
+                    val b = backendFor(p)
+                    b.rename(c.serverSessionId ?: c.id, title)
+                    if (_current.value?.id == c.id) _current.update { it?.copy(title = title) }
+                    refreshRemoteList(b)
+                } catch (e: HermesWebException) { _toast.value = e.message }
+                return@launch
+            }
+            val updated = c.copy(title = title)
             convRepo.save(updated)
             if (_current.value?.id == c.id) _current.value = updated
             reloadConversations(activeProfile.value, selectLatest = false)
         }
     }
 
+    // ---------- Demandes interactives ----------
+    fun answerPrompt(prompt: InteractivePrompt, choice: String?, answers: Map<String, String>) {
+        val p = activeProfile.value ?: return
+        _prompts.update { l -> l.filterNot { it.key == prompt.key } }
+        viewModelScope.launch {
+            try {
+                backendFor(p).answer(prompt, choice, answers)
+            } catch (e: HermesWebException) {
+                _toast.value = "Réponse non transmise : ${e.message}"
+            }
+        }
+    }
+
     // ---------- Pièces jointes ----------
     fun addAttachments(uris: List<Uri>) {
+        val allowBinary = activeProfile.value?.isWeb == true
         viewModelScope.launch {
             for (uri in uris) {
                 try {
-                    val a = withContext(Dispatchers.IO) { Files.readAttachment(getApplication(), uri) }
+                    val a = withContext(Dispatchers.IO) { Files.readAttachment(getApplication(), uri, allowBinary) }
                     _pending.update { it + a }
                 } catch (e: Exception) {
                     _toast.value = e.message ?: "Fichier illisible"
@@ -241,9 +528,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isBlank() && atts.isEmpty()) return false
         draftToSend = text.trim() to atts
         _pending.value = emptyList()
-
-        val vpn = vpnState.value
-        if (p.connectionMode == ConnectionMode.WIREGUARD && !(vpn is VpnState.Up && vpn.profileId == p.id)) {
+        if (!vpnReady(p)) {
             pendingSendAfterVpn = true
             connectVpn()
             return true
@@ -259,24 +544,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         draftToSend = null
         val base = _current.value ?: Conversation(profileId = p.id)
         val conv = base.copy(
-            title = if (base.messages.isEmpty()) text.ifBlank { atts.firstOrNull()?.name ?: "Conversation" }.lineSequence().first().take(48) else base.title,
+            title = if (base.messages.isEmpty()) titleFrom(text, atts) else base.title,
             messages = base.messages + ChatMessage(role = Role.USER, content = text, attachments = atts) +
                 ChatMessage(role = Role.ASSISTANT, content = "⚠️ $reason", error = true),
             updatedAt = System.currentTimeMillis(),
         )
         _current.value = conv
-        persist(conv)
+        if (!conv.remote) persist(conv)
     }
+
+    private fun titleFrom(text: String, atts: List<Attachment>) =
+        text.ifBlank { atts.firstOrNull()?.name ?: "Conversation" }.lineSequence().first().take(48)
 
     private fun resumeSend() {
         val p = activeProfile.value ?: return
+        if (p.isWeb) { sendWeb(p); return }
         val (text, atts) = draftToSend ?: return
         draftToSend = null
         val base = _current.value ?: Conversation(profileId = p.id)
         val userMsg = ChatMessage(role = Role.USER, content = text, attachments = atts)
-        val title = if (base.messages.isEmpty()) {
-            (text.ifBlank { atts.firstOrNull()?.name ?: "Conversation" }).lineSequence().first().take(48)
-        } else base.title
+        val title = if (base.messages.isEmpty()) titleFrom(text, atts) else base.title
         var conv = base.copy(title = title, messages = base.messages + userMsg, updatedAt = System.currentTimeMillis())
         val assistant = ChatMessage(role = Role.ASSISTANT, content = "")
         conv = conv.copy(messages = conv.messages + assistant)
@@ -285,12 +572,58 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         startStream(p, conv, assistant.id)
     }
 
+    private fun sendWeb(p: Profile) {
+        val (text, atts) = draftToSend ?: return
+        draftToSend = null
+        val backend = backendFor(p)
+        // Identifiant de soumission créé AVANT l'envoi (idempotence ; jamais régénéré pour ce message).
+        val submissionId = UUID.randomUUID().toString()
+        val userMsg = ChatMessage(role = Role.USER, content = text, attachments = atts)
+        _current.update { c ->
+            val base = c ?: Conversation(profileId = p.id, remote = true)
+            base.copy(title = if (base.messages.isEmpty()) titleFrom(text, atts) else base.title, messages = base.messages + userMsg)
+        }
+        _streaming.value = true
+        _activity.value = "Connexion à Hermes…"
+        webAssistantId = null
+        streamJob = viewModelScope.launch {
+            var submitted = false
+            try {
+                var sid = liveSessionId
+                if (sid == null) {
+                    val stored = _current.value?.serverSessionId
+                    val s = if (stored != null) backend.resume(stored) else backend.create()
+                    sid = s.sessionId
+                    liveSessionId = sid
+                    executionGeneration = s.executionGeneration
+                    _current.update { it?.copy(serverSessionId = s.storedId) }
+                }
+                val staged = atts.mapIndexed { i, a ->
+                    _activity.value = "Envoi de ${a.name} (${i + 1}/${atts.size})…"
+                    if (!a.isImage && backend.client.isCanonical && !a.payload.startsWith("data:")) null // texte inséré ci-dessous
+                    else backend.attach(sid, a.name, a.mime, Files.attachmentBytes(a))
+                }.filterNotNull()
+                val inlineText = atts.filter { !it.isImage && backend.client.isCanonical && !it.payload.startsWith("data:") }
+                    .joinToString("") { "\n\n[Fichier joint : ${it.name}]\n```\n${it.payload}\n```" }
+                _activity.value = "Hermes réfléchit…"
+                submitted = true
+                backend.submit(sid, text + inlineText, submissionId, staged)
+                ensureAssistant()
+                refreshRemoteList(backend)
+            } catch (e: HermesWebException) {
+                val msg = if (submitted && e.code == null)
+                    "Envoi incertain : ${e.message}. Le message n'est pas renvoyé automatiquement ; la conversation sera resynchronisée à la reconnexion."
+                else e.message ?: "Erreur"
+                _current.update { c -> c?.copy(messages = c.messages + ChatMessage(role = Role.ASSISTANT, content = "⚠️ $msg", error = true)) }
+                if (submitted && e.code == null && liveSessionId != null) reconnectAndReconcile(backend) else finishWebTurn()
+            }
+        }
+    }
+
     fun retryLast() {
         val p = activeProfile.value ?: return
-        val vpn = vpnState.value
-        if (p.connectionMode == ConnectionMode.WIREGUARD && !(vpn is VpnState.Up && vpn.profileId == p.id)) {
-            connectVpn(); _toast.value = "Connexion du tunnel… réessayez ensuite."; return
-        }
+        if (p.isWeb) { _toast.value = "Renvoyez votre message pour réessayer."; return }
+        if (!vpnReady(p)) { connectVpn(); _toast.value = "Connexion du tunnel… réessayez ensuite."; return }
         val conv = _current.value ?: return
         if (_streaming.value) return
         val lastUserIdx = conv.messages.indexOfLast { it.role == Role.USER }
@@ -352,12 +685,41 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Arrêt demandé par l'utilisateur. */
     fun stop() {
+        val p = activeProfile.value
+        if (p?.isWeb == true) {
+            val sid = liveSessionId ?: return
+            _activity.value = "Arrêt en cours…"
+            viewModelScope.launch {
+                try {
+                    backendFor(p).interrupt(sid, executionGeneration)
+                    delay(8000)
+                    if (_streaming.value) finishWebTurn()
+                } catch (e: HermesWebException) {
+                    _toast.value = "Arrêt impossible : ${e.message}"
+                }
+            }
+            return
+        }
         streamJob?.cancel()
         streamJob = null
     }
 
+    /** Quitte la conversation affichée (le tour continue côté serveur web). */
+    private fun detach() {
+        streamJob?.cancel()
+        streamJob = null
+        if (activeProfile.value?.isWeb == true) {
+            liveSessionId = null; executionGeneration = null; webAssistantId = null
+            _prompts.value = emptyList()
+            _streaming.value = false
+            _activity.value = null
+        }
+    }
+
     private fun persist(c: Conversation) {
+        if (c.remote) return
         viewModelScope.launch {
             convRepo.save(c)
             _conversations.value = convRepo.list(c.profileId)
@@ -378,5 +740,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         val safe = c.title.replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().ifBlank { "conversation" }
         return "$safe.md" to md.toByteArray()
+    }
+
+    override fun onCleared() {
+        web.values.forEach { closeEntry(it, logout = false) }
+        web.clear()
     }
 }

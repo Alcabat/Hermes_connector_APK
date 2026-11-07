@@ -1,24 +1,59 @@
 # Hermes Connector (Android)
 
-Application Android (cible **Android 17 / API 37**, compatible Android 8.0+) pour discuter avec un
-serveur [Hermes Agent](https://github.com/NousResearch/hermes-agent) via son **API server**
-OpenAI-compatible, en réseau local ou à travers un tunnel **WireGuard** intégré.
+Application Android publique (cible **Android 17 / API 37**, compatible Android 8.0+) pour discuter
+avec un serveur [Hermes Agent](https://github.com/NousResearch/hermes-agent), en réseau local, en
+HTTPS ou à travers un tunnel **WireGuard** intégré. Aucune adresse, aucun identifiant ni aucune clé
+n'est intégré à l'application : tout est saisi par l'utilisateur et stocké chiffré sur l'appareil.
+
+## Deux types de serveur
+
+| | **Hermes Web** (recommandé) | **API OpenAI** |
+|---|---|---|
+| Point d'entrée | serveur web / dashboard Hermes (`/api/ws`) | API server de la gateway (`/v1/chat/completions`) |
+| Authentification | identifiant + mot de passe Hermes (fournisseur `basic`) → cookie → ticket WebSocket à usage unique | `Authorization: Bearer API_SERVER_KEY` |
+| Conversations | stockées **sur le serveur** (liste, reprise, renommage/suppression selon le contrat) | stockées sur le téléphone |
+| Fichiers envoyés | **tous types** : images (`image.attach_bytes`), autres fichiers téléversés (`file.attach`, référence `@file:`) ; contrat canonical : images | images + fichiers texte uniquement |
+| Approbations / questions | cartes interactives (approbation de commande, `clarify`) | non disponibles |
+| Arrêt | `session.interrupt` côté serveur | coupe le flux |
+
+### Hermes Web — protocole
+
+Implémentation calquée sur le client partagé Hermes (`json-rpc-channel.ts`) :
+
+1. `GET /api/status` (`auth_required`), `POST /auth/password-login` `{provider: "basic", …}`,
+   `GET /api/auth/me` — cookies conservés dans un CookieJar **propre à chaque profil**.
+2. `POST /api/auth/ws-ticket` puis ouverture immédiate de `wss://…/api/ws?ticket=…`
+   (nouveau ticket à chaque connexion ; le ticket n'est jamais journalisé).
+3. JSON-RPC 2.0 : notification `gateway.ready` → contrat **canonical** (`session_authority: true`)
+   ou **legacy**, sans bascule silencieuse ; `client.capabilities {server_requests: true}` ;
+   heartbeat `gateway.ping` si annoncé ; frames multiples séparées par des sauts de ligne.
+4. Sessions : `session.list` / `session.create` (`source: "gui"` en canonical) / `session.resume`,
+   `prompt.submit` (canonical : `submission_id` créé avant l'envoi), événements `message.*`,
+   `tool.*`, `reasoning.delta`, `status.update`…
+5. Coupure réseau : reconnexion avec un nouveau ticket puis `session.resume` pour resynchroniser
+   le transcript. **Un envoi ambigu n'est jamais renvoyé automatiquement.**
+6. Aucun sélecteur de profil serveur, modèle, outil, `yolo` ou clé LLM n'est transmis : ces
+   réglages restent imposés côté serveur.
+
+> ⚠️ Masquer des boutons ne restreint pas les droits d'un compte. Pour isoler plusieurs
+> utilisateurs, déployez une instance Hermes isolée par personne (compte système/HOME ou conteneur
+> séparé) et donnez à chacun son propre identifiant ; dans l'appli, un profil par instance.
 
 ## Fonctionnalités
 
-- **Plusieurs profils** : chaque profil = un serveur Hermes (URL, clé API, modèle, instructions
-  système, mode de connexion). Changement de profil d'un tap depuis la barre du haut.
-- **Profils Hermes multiplexés** : champ « Profil Hermes » → requêtes envoyées sur `/p/<profil>/…`
-  (option `gateway.multiplex_profiles` de la gateway). Vide = profil par défaut.
+- **Plusieurs profils** : chaque profil = un serveur Hermes (type, URL, identifiants ou clé API,
+  mode de connexion). Changement de profil d'un tap depuis la barre du haut ; chaque profil a sa
+  propre session (cookies non partagés).
+- **Profils Hermes multiplexés** (type API OpenAI) : champ « Profil Hermes » → requêtes envoyées
+  sur `/p/<profil>/…` (option `gateway.multiplex_profiles`). Vide = profil par défaut.
 - **Interface chatbot classique** : bulles, réponses en streaming, conversations sauvegardées par
   profil (tiroir latéral : nouvelle, renommer, supprimer), indicateur d'outil en cours
   (`🔧 terminal…`), arrêt de la génération, régénération, raisonnement optionnel, rendu Markdown
   léger (titres, gras, code, blocs de code avec copie).
 - **Envoi de fichiers** : bouton 📎 ou « Partager vers Hermes » depuis n'importe quelle appli.
-  - Images → envoyées en `image_url` (data URL), redimensionnées/compressées automatiquement.
-  - Fichiers texte / code / CSV / JSON… (≤ 60 Ko) → insérés dans le message.
-  - Les autres formats binaires (PDF, docx…) sont refusés avec un message clair : l'API server de
-    Hermes **n'accepte pas** les parties `file`/`input_file` (HTTP 400 `unsupported_content_type`).
+  - Hermes Web : tout fichier jusqu'à 15 Mo est téléversé dans l'espace de la session.
+  - API OpenAI : images (redimensionnées) et fichiers texte ≤ 60 Ko ; les autres formats sont
+    refusés (l'API server rejette les parties `file`/`input_file`).
 - **Réception de fichiers** : images renvoyées par l'agent (`MEDIA:` converties en data URL par
   Hermes) affichées, enregistrables et partageables ; blocs de code enregistrables en fichier ;
   export / partage de la conversation en Markdown. Les fichiers sont enregistrés dans
@@ -31,6 +66,15 @@ OpenAI-compatible, en réseau local ou à travers un tunnel **WireGuard** intég
 - Clés API et configurations WireGuard **chiffrées** (AES-GCM, Android Keystore).
 
 ## Configuration côté serveur Hermes
+
+### Type « Hermes Web »
+
+Prérequis : serveur web Hermes accessible en HTTPS (ou via le tunnel WireGuard), authentification
+active avec le fournisseur `basic`, et Origin/Host correctement configurés pour l'adresse saisie dans
+l'appli. Dans l'appli : adresse du serveur, identifiant et mot de passe Hermes, puis « Tester la
+connexion » (indique le contrat détecté et le nombre de sessions visibles).
+
+### Type « API OpenAI »
 
 Dans le `.env` / `config.yaml` de Hermes, activez la plateforme API server :
 
@@ -49,11 +93,18 @@ lier `API_SERVER_HOST` à l'IP WireGuard du serveur.
 > HTTP en clair est autorisé (LAN / tunnel déjà chiffré). Pour un accès via Internet sans VPN,
 > placez Hermes derrière un reverse proxy HTTPS.
 
-### Continuité de session
+### Continuité de session (type API OpenAI)
 
 Par défaut, l'appli envoie l'historique local complet (comportement OpenAI standard). L'option
 « Continuité de session côté serveur » envoie `X-Hermes-Session-Id` : Hermes reprend alors
 l'historique depuis sa base de sessions et seul le dernier message est transmis.
+
+## État des tests
+
+Tests unitaires JVM : client API OpenAI (SSE) et client Hermes Web contre un faux serveur
+(login/cookie, ticket à usage unique, WebSocket, contrats legacy et canonical, pièces jointes,
+approbations, reprise, reconnexion avec nouveau ticket). **Non testé** : appareil réel, serveur Hermes
+réel, tunnel WireGuard, clarifications réelles, réseau dégradé.
 
 ## Installer l'APK
 

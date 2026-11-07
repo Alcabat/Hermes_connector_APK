@@ -44,7 +44,14 @@ object Files {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "fichier"
     }
 
-    fun readAttachment(context: Context, uri: Uri): Attachment {
+    /** Taille max d'un fichier téléversé vers le serveur web Hermes. */
+    const val MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+
+    /**
+     * @param allowBinary true pour le serveur web Hermes (téléversement réel via file.attach) :
+     *   tout fichier est accepté et encodé en data URL.
+     */
+    fun readAttachment(context: Context, uri: Uri, allowBinary: Boolean = false): Attachment {
         val name = displayName(context, uri)
         val ext = name.substringAfterLast('.', "").lowercase()
         val mime = context.contentResolver.getType(uri)
@@ -62,6 +69,12 @@ object Files {
             )
         }
         val isText = mime.startsWith("text/") || mime in textMimes || ext in textExt
+        if (allowBinary && (!isText || bytes.size > MAX_TEXT_BYTES)) {
+            if (bytes.size > MAX_UPLOAD_BYTES) {
+                throw AttachmentException("« $name » est trop volumineux (${bytes.size / 1024 / 1024} Mo, max ${MAX_UPLOAD_BYTES / 1024 / 1024} Mo).")
+            }
+            return Attachment(name, mime, bytes.size.toLong(), "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP), isImage = false)
+        }
         if (!isText) {
             throw AttachmentException(
                 "« $name » ($mime) ne peut pas être envoyé : l'API Hermes n'accepte que les images " +
@@ -96,6 +109,10 @@ object Files {
         } while (out.size > MAX_IMAGE_BYTES && quality > 20)
         return "image/jpeg" to out
     }
+
+    /** Octets bruts d'une pièce jointe (data URL décodée ou texte UTF-8). */
+    fun attachmentBytes(a: Attachment): ByteArray =
+        if (a.payload.startsWith("data:")) decodeDataUrl(a.payload)?.second ?: ByteArray(0) else a.payload.toByteArray(Charsets.UTF_8)
 
     /** Décode une data URL (data:<mime>;base64,<données>). */
     fun decodeDataUrl(url: String): Pair<String, ByteArray>? {

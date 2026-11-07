@@ -7,6 +7,14 @@ import java.util.UUID
 enum class ConnectionMode { DIRECT, WIREGUARD }
 
 /**
+ * - [WEB] : serveur web Hermes (dashboard / `hermes serve`) — login, ticket, WebSocket JSON-RPC.
+ *   Sessions, pièces jointes et approbations gérées côté serveur.
+ * - [OPENAI] : API server OpenAI-compatible de la gateway (`/v1/chat/completions`, API_SERVER_KEY).
+ */
+@Serializable
+enum class ServerType { WEB, OPENAI }
+
+/**
  * Un profil de connexion vers un serveur Hermes Agent (API server de la gateway).
  *
  * @property baseUrl URL de la gateway, ex. http://192.168.1.20:8642 ou http://10.8.0.1:8642
@@ -18,7 +26,11 @@ enum class ConnectionMode { DIRECT, WIREGUARD }
 data class Profile(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "",
-    val baseUrl: String = "http://192.168.1.10:8642",
+    val serverType: ServerType = ServerType.WEB,
+    val baseUrl: String = "",
+    /** Identifiants Hermes (type WEB) : ceux du serveur Hermes, pas du téléphone ni du fournisseur LLM. */
+    val username: String = "",
+    val password: String = "",
     val apiKey: String = "",
     val hermesProfile: String = "",
     val model: String = "hermes-agent",
@@ -66,7 +78,9 @@ data class Conversation(
     val profileId: String,
     val title: String = "Nouvelle conversation",
     val messages: List<ChatMessage> = emptyList(),
-    /** Identifiant de session renvoyé par Hermes (en-tête X-Hermes-Session-Id). */
+    /** OPENAI : en-tête X-Hermes-Session-Id. WEB : identifiant de session stockée (reprise). */
     val serverSessionId: String? = null,
+    /** WEB : conversation hébergée par le serveur (non sauvegardée localement). */
+    val remote: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis(),
 )

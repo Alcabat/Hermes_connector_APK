@@ -90,6 +90,8 @@ import com.alcabat.hermesconnector.data.ChatMessage
 import com.alcabat.hermesconnector.data.ConnectionMode
 import com.alcabat.hermesconnector.data.Conversation
 import com.alcabat.hermesconnector.data.Role
+import com.alcabat.hermesconnector.data.ServerType
+import com.alcabat.hermesconnector.net.WebState
 import com.alcabat.hermesconnector.util.Files
 import com.alcabat.hermesconnector.vpn.VpnState
 import kotlinx.coroutines.launch
@@ -107,6 +109,9 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
     val activity by vm.activity.collectAsState()
     val pending by vm.pending.collectAsState()
     val vpn by vm.vpnState.collectAsState()
+    val prompts by vm.prompts.collectAsState()
+    val webState by vm.webState.collectAsState()
+    val isWeb = profile?.serverType == ServerType.WEB
 
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -131,6 +136,15 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                     onClick = { vm.newConversation(); scope.launch { drawer.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
+                if (isWeb) {
+                    NavigationDrawerItem(
+                        label = { Text("Actualiser (sessions du serveur)") },
+                        icon = { Icon(Icons.Default.Refresh, null) },
+                        selected = false,
+                        onClick = { vm.refreshConversations() },
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 LazyColumn(Modifier.weight(1f)) {
                     items(conversations, key = { it.id }) { c ->
@@ -236,7 +250,7 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     if (messages.isEmpty()) {
-                        EmptyState(profile?.name ?: "Hermes", profile?.connectionMode == ConnectionMode.WIREGUARD, vpn)
+                        EmptyState(profile?.name ?: "Hermes", profile?.connectionMode == ConnectionMode.WIREGUARD, vpn, if (isWeb) webState else null)
                     }
                     LazyColumn(
                         state = listState,
@@ -255,6 +269,9 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                         Spacer(Modifier.size(8.dp))
                         Text(it, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
+                }
+                prompts.firstOrNull()?.let { pr ->
+                    InteractivePromptCard(pr, onAnswer = { choice, answers -> vm.answerPrompt(pr, choice, answers) })
                 }
                 if (pending.isNotEmpty()) {
                     LazyRow(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -305,7 +322,7 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
 }
 
 @Composable
-private fun EmptyState(name: String, wireguard: Boolean, vpn: VpnState) {
+private fun EmptyState(name: String, wireguard: Boolean, vpn: VpnState, web: WebState?) {
     Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text("☤", style = MaterialTheme.typography.displayLarge, color = MaterialTheme.colorScheme.primary)
         Text("Discuter avec $name", style = MaterialTheme.typography.titleLarge)
@@ -317,6 +334,19 @@ private fun EmptyState(name: String, wireguard: Boolean, vpn: VpnState) {
             else -> "Le tunnel WireGuard sera ouvert au premier message"
         }
         Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (web != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                when (web) {
+                    is WebState.Connected -> "Connecté au serveur Hermes" + if (web.canonical) " (contrat canonical)" else ""
+                    WebState.Connecting -> "Connexion au serveur Hermes…"
+                    is WebState.Failed -> "Serveur Hermes : ${web.message}"
+                    WebState.Disconnected -> "Serveur Hermes : connexion au premier message"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (web is WebState.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -380,8 +410,7 @@ private fun AttachmentPreview(a: Attachment, actions: FileActions) {
     Row(
         Modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f))
             .clickable {
-                val data = if (a.isImage) Files.decodeDataUrl(a.payload)?.second ?: ByteArray(0) else a.payload.toByteArray()
-                actions.share(a.name, a.mime, data)
+                actions.share(a.name, a.mime, Files.attachmentBytes(a))
             }
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -393,6 +422,67 @@ private fun AttachmentPreview(a: Attachment, actions: FileActions) {
         Column {
             Text(a.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${a.size / 1024} Ko", style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+
+private val approvalLabels = mapOf(
+    "once" to "Autoriser une fois", "session" to "Pour cette session", "always" to "Toujours", "deny" to "Refuser",
+)
+
+/** Carte d'approbation (commande sensible) ou de clarification (questions de l'agent). */
+@Composable
+private fun InteractivePromptCard(
+    prompt: com.alcabat.hermesconnector.net.InteractivePrompt,
+    onAnswer: (choice: String?, answers: Map<String, String>) -> Unit,
+) {
+    androidx.compose.material3.Card(
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (prompt.kind == com.alcabat.hermesconnector.net.InteractivePrompt.Kind.APPROVAL) {
+                Text("⚠️ Hermes demande une autorisation", style = MaterialTheme.typography.titleSmall)
+                prompt.description?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                prompt.command?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                }
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    prompt.choices.forEach { c ->
+                        val label = approvalLabels[c] ?: c
+                        if (c == "deny") androidx.compose.material3.OutlinedButton(onClick = { onAnswer(c, emptyMap()) }) { Text(label) }
+                        else androidx.compose.material3.Button(onClick = { onAnswer(c, emptyMap()) }) { Text(label) }
+                    }
+                }
+            } else {
+                Text("❓ Hermes a une question", style = MaterialTheme.typography.titleSmall)
+                val answers = remember(prompt.key) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+                prompt.questions.forEach { q ->
+                    Text(q.question, style = MaterialTheme.typography.bodyMedium)
+                    if (q.choices.isNotEmpty()) {
+                        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            q.choices.forEach { c ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = answers[q.qid] == c,
+                                    onClick = { answers[q.qid] = c },
+                                    label = { Text(c) },
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = answers[q.qid].orEmpty(), onValueChange = { answers[q.qid] = it },
+                        placeholder = { Text("Votre réponse") }, modifier = Modifier.fillMaxWidth(), maxLines = 4,
+                    )
+                }
+                Row(Modifier.align(Alignment.End)) {
+                    androidx.compose.material3.Button(
+                        onClick = { onAnswer(null, prompt.questions.associate { it.qid to answers[it.qid].orEmpty() }) },
+                        enabled = prompt.questions.all { !answers[it.qid].isNullOrBlank() },
+                    ) { Text("Répondre") }
+                }
+            }
         }
     }
 }

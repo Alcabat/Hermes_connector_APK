@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
 
 class ProfileRepository(context: Context) {
@@ -20,8 +21,15 @@ class ProfileRepository(context: Context) {
     private fun load(): List<Profile> {
         val raw = prefs.getString("list", null) ?: return emptyList()
         return try {
-            json.decodeFromString<List<Profile>>(raw).map {
-                it.copy(apiKey = SecretBox.decrypt(it.apiKey), wireGuardConfig = SecretBox.decrypt(it.wireGuardConfig))
+            // Profils créés avant l'ajout du type de serveur : c'étaient des profils API OpenAI.
+            val migrated = kotlinx.serialization.json.JsonArray(
+                (json.parseToJsonElement(raw) as kotlinx.serialization.json.JsonArray).map { e ->
+                    val o = e as kotlinx.serialization.json.JsonObject
+                    if ("serverType" in o) o else kotlinx.serialization.json.JsonObject(o + ("serverType" to kotlinx.serialization.json.JsonPrimitive("OPENAI")))
+                }
+            )
+            json.decodeFromJsonElement<List<Profile>>(migrated).map {
+                it.copy(apiKey = SecretBox.decrypt(it.apiKey), password = SecretBox.decrypt(it.password), wireGuardConfig = SecretBox.decrypt(it.wireGuardConfig))
             }
         } catch (e: Exception) {
             emptyList()
@@ -30,7 +38,7 @@ class ProfileRepository(context: Context) {
 
     private fun persist(list: List<Profile>) {
         val stored = list.map {
-            it.copy(apiKey = SecretBox.encrypt(it.apiKey), wireGuardConfig = SecretBox.encrypt(it.wireGuardConfig))
+            it.copy(apiKey = SecretBox.encrypt(it.apiKey), password = SecretBox.encrypt(it.password), wireGuardConfig = SecretBox.encrypt(it.wireGuardConfig))
         }
         prefs.edit().putString("list", json.encodeToString(stored)).apply()
         _profiles.value = list

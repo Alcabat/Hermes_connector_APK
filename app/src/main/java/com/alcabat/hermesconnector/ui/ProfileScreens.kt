@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alcabat.hermesconnector.data.ConnectionMode
 import com.alcabat.hermesconnector.data.Profile
+import com.alcabat.hermesconnector.data.ServerType
 import com.alcabat.hermesconnector.util.Files
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,10 +92,11 @@ fun ProfilesScreen(vm: ChatViewModel) {
                         RadioButton(selected = p.id == active?.id, onClick = { vm.selectProfile(p.id) })
                         Column(Modifier.weight(1f)) {
                             Text(p.name, style = MaterialTheme.typography.titleMedium)
-                            Text(p.apiRoot(), style = MaterialTheme.typography.bodySmall)
+                            Text(if (p.serverType == ServerType.WEB) p.baseUrl else p.apiRoot(), style = MaterialTheme.typography.bodySmall)
                             Text(
-                                (if (p.connectionMode == ConnectionMode.WIREGUARD) "🔐 WireGuard" else "🏠 Direct / LAN") +
-                                    (if (p.hermesProfile.isNotBlank()) " · profil « ${p.hermesProfile} »" else "") + " · ${p.model}",
+                                (if (p.serverType == ServerType.WEB) "🌐 Hermes Web" else "🔌 API OpenAI") + " · " +
+                                    (if (p.connectionMode == ConnectionMode.WIREGUARD) "🔐 WireGuard" else "🏠 Direct") +
+                                    (if (p.serverType == ServerType.OPENAI && p.hermesProfile.isNotBlank()) " · profil « ${p.hermesProfile} »" else ""),
                                 style = MaterialTheme.typography.labelSmall,
                             )
                         }
@@ -150,10 +152,61 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             OutlinedTextField(p.name, { p = p.copy(name = it) }, label = { Text("Nom du profil") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text("Type de serveur", style = MaterialTheme.typography.titleMedium)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = p.serverType == ServerType.WEB,
+                    onClick = { p = p.copy(serverType = ServerType.WEB) },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("Hermes Web") }
+                SegmentedButton(
+                    selected = p.serverType == ServerType.OPENAI,
+                    onClick = { p = p.copy(serverType = ServerType.OPENAI) },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("API OpenAI") }
+            }
+            if (p.serverType == ServerType.WEB) {
+                Text(
+                    "Serveur web Hermes (dashboard) : connexion par identifiant, conversations, fichiers et approbations gérés par le serveur.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    p.baseUrl, { p = p.copy(baseUrl = it.trim()) },
+                    label = { Text("Adresse du serveur Hermes") },
+                    placeholder = { Text("https://hermes.exemple.fr") },
+                    supportingText = { Text("Origine exacte du dashboard Hermes (HTTPS recommandé, ou HTTP via WireGuard)") },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    p.username, { p = p.copy(username = it.trim()) },
+                    label = { Text("Identifiant Hermes") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    p.password, { p = p.copy(password = it) },
+                    label = { Text("Mot de passe Hermes") },
+                    supportingText = { Text("Celui du serveur Hermes — pas celui du téléphone ni du fournisseur d'IA. Stocké chiffré sur l'appareil.") },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Afficher")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (p.baseUrl.startsWith("http://") && p.connectionMode == ConnectionMode.DIRECT) {
+                    Text(
+                        "⚠️ HTTP non chiffré : identifiants et messages circulent en clair. Utilisez HTTPS, ou activez WireGuard ci-dessous.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            } else {
             OutlinedTextField(
                 p.baseUrl, { p = p.copy(baseUrl = it.trim()) },
-                label = { Text("URL du serveur Hermes") },
-                supportingText = { Text("ex. http://192.168.1.20:8642 (LAN) ou http://10.8.0.1:8642 (via WireGuard)") },
+                label = { Text("URL de l'API server Hermes") },
+                placeholder = { Text("http://192.168.1.20:8642") },
+                supportingText = { Text("Port 8642 par défaut ; via WireGuard, l'IP du serveur dans le tunnel") },
                 singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -186,7 +239,8 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
             SwitchRow("Continuité de session côté serveur", "Envoie X-Hermes-Session-Id : Hermes reprend l'historique depuis sa base au lieu de l'historique local (requêtes plus légères).", p.serverSession) {
                 p = p.copy(serverSession = it)
             }
-            SwitchRow("Afficher le raisonnement", "Affiche reasoning_content quand le modèle en fournit.", p.showReasoning) {
+            }
+            SwitchRow("Afficher le raisonnement", "Affiche le raisonnement du modèle quand il est fourni.", p.showReasoning) {
                 p = p.copy(showReasoning = it)
             }
 
