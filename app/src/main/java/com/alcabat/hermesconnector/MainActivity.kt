@@ -38,6 +38,13 @@ class MainActivity : ComponentActivity() {
                 val screen by vm.screen.collectAsState()
                 val toast by vm.toast.collectAsState()
                 val needVpn by vm.needVpnPermission.collectAsState()
+                val needLocal by vm.needLocalNetwork.collectAsState()
+                val localLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+                    vm.onLocalNetworkPermissionResult(ok)
+                }
+                LaunchedEffect(needLocal) {
+                    if (needLocal) localLauncher.launch(com.alcabat.hermesconnector.util.LocalNetwork.PERMISSION)
+                }
 
                 val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
                     vm.onVpnPermissionResult(r.resultCode == RESULT_OK)

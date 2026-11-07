@@ -22,6 +22,7 @@ import com.alcabat.hermesconnector.net.ServerRequest
 import com.alcabat.hermesconnector.net.StreamEvent
 import com.alcabat.hermesconnector.net.WebState
 import com.alcabat.hermesconnector.util.Files
+import com.alcabat.hermesconnector.util.LocalNetwork
 import com.alcabat.hermesconnector.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -100,6 +101,31 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var streamJob: Job? = null
     private var pendingSendAfterVpn = false
 
+    /** Positionné quand la permission « réseau local » (Android 17+) doit être demandée par l'UI. */
+    private val _needLocalNetwork = MutableStateFlow(false)
+    val needLocalNetwork = _needLocalNetwork.asStateFlow()
+    private var afterLocalNetwork: (() -> Unit)? = null
+
+    /** Vrai si l'accès au réseau local est possible ; sinon demande la permission et rejoue [then] après accord. */
+    private fun localNetworkOk(p: Profile, then: (() -> Unit)?): Boolean {
+        if (!LocalNetwork.needsPermission(getApplication(), p)) return true
+        afterLocalNetwork = then
+        _needLocalNetwork.value = true
+        return false
+    }
+
+    fun onLocalNetworkPermissionResult(granted: Boolean) {
+        _needLocalNetwork.value = false
+        val action = afterLocalNetwork
+        afterLocalNetwork = null
+        if (granted) {
+            if (action != null) action() else activeProfile.value?.let { p -> viewModelScope.launch { reloadConversations(p, selectLatest = false) } }
+        } else {
+            _toast.value = "Sans l'autorisation « Appareils à proximité / réseau local », l'appli ne peut pas joindre un serveur sur votre réseau local (Paramètres > Applis > Hermes Connector > Autorisations)."
+            if (draftToSend != null) failDraft("Accès au réseau local refusé : message non envoyé.")
+        }
+    }
+
     // --- serveur web : une connexion (et un CookieJar) par profil, jamais partagée.
     private data class WebEntry(val fingerprint: String, val backend: HermesWebBackend, val jobs: List<Job>)
     private val web = mutableMapOf<String, WebEntry>()
@@ -161,6 +187,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testConnection(p: Profile) {
+        if (!localNetworkOk(p) { testConnection(p) }) {
+            _testResult.value = ConnectionTest(false, "Autorisez l'accès au réseau local (Android 17) puis relancez le test.")
+            return
+        }
         viewModelScope.launch {
             _testing.value = true
             _testResult.value = null
@@ -401,7 +431,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _webState.value = web[p.id]?.backend?.client?.state?.value ?: WebState.Disconnected
             if (_current.value?.profileId != p.id || selectLatest) newWebConversation(p)
             _conversations.value = emptyList()
-            if (vpnReady(p)) refreshRemoteList(backendFor(p))
+            if (vpnReady(p) && localNetworkOk(p, null)) refreshRemoteList(backendFor(p))
             return
         }
         val list = convRepo.list(p.id)
@@ -433,6 +463,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         detach()
         if (!c.remote) { _current.value = c; return }
         val p = activeProfile.value ?: return
+        if (!localNetworkOk(p) { openConversation(c) }) return
         _current.value = c.copy(messages = emptyList())
         _activity.value = "Chargement de la conversation…"
         streamJob = viewModelScope.launch {
@@ -528,6 +559,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isBlank() && atts.isEmpty()) return false
         draftToSend = text.trim() to atts
         _pending.value = emptyList()
+        if (!localNetworkOk(p) { send2() }) return true
         if (!vpnReady(p)) {
             pendingSendAfterVpn = true
             connectVpn()
@@ -535,6 +567,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         resumeSend()
         return true
+    }
+
+    /** Reprise d'un envoi après l'accord de la permission réseau local. */
+    private fun send2() {
+        val p = activeProfile.value ?: return
+        if (!vpnReady(p)) { pendingSendAfterVpn = true; connectVpn(); return }
+        resumeSend()
     }
 
     /** Conserve le message de l'utilisateur dans la conversation avec une erreur (réessayable). */
