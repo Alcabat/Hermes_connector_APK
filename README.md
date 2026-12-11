@@ -108,7 +108,7 @@ cochés (un profil par agent, mêmes adresse / identifiants / mode de connexion)
 **Agent** d'un profil peut aussi être saisi à la main ; vide = agent par défaut du serveur.
 
 Chaque appel de session porte alors le champ `profile` (routage utilisé par Hermes Desktop) et
-l'historique est lu via `GET /api/profiles/sessions` (trié par dernière activité). Un serveur
+l'historique est lu comme dans Hermes Desktop : `GET /api/sessions` (agent du serveur) ou `GET /api/profiles/sessions` (agent nommé), triés par dernière activité, 100 max. Un serveur
 lancé en mode isolé ne montre que l'agent de l'identifiant ; un agent inconnu répond `4064`.
 
 ## Accès distant via Tailscale

@@ -36,6 +36,7 @@ class FakeHermes(private val canonical: Boolean, private val closeAfterOpen: Boo
     var origins = mutableListOf<String?>()
     val clientAnswers = CompletableDeferred<JsonObject>()
     @Volatile var ws: WebSocket? = null
+    @Volatile var restSessions = false
 
     override fun dispatch(request: RecordedRequest): MockResponse {
         origins += request.getHeader("Origin")
@@ -63,6 +64,9 @@ class FakeHermes(private val canonical: Boolean, private val closeAfterOpen: Boo
             path == "/api/profiles" -> if (authed) MockResponse().setBody(
                 """{"profiles":[{"name":"default","is_default":true,"display_name":"Hermes"},{"name":"compta","is_default":false,"display_name":null,"bot_title":"Comptable","description":"Factures"}]}"""
             ) else MockResponse().setResponseCode(401)
+            path.startsWith("/api/sessions?") && restSessions -> if (!authed) MockResponse().setResponseCode(401)
+                else if (request.requestUrl?.queryParameter("order") != "recent" || request.requestUrl?.queryParameter("profile") != null) MockResponse().setResponseCode(400)
+                else MockResponse().setBody("""{"sessions":[{"id":"n1","title":"Il y a 13 min","started_at":1700000000,"last_active":1700009999,"message_count":3}],"total":1}""")
             path.startsWith("/api/profiles/sessions") -> when {
                 !authed -> MockResponse().setResponseCode(401)
                 request.requestUrl?.queryParameter("profile") != "compta" -> MockResponse().setResponseCode(404)
@@ -227,6 +231,11 @@ class HermesWebClientTest {
         val rpcList = call("session.list")
         assertFalse(rpcList.containsKey("profile"))
         assertEquals("true", rpcList["picker"]!!.jsonPrimitive.content)
+        // Serveur récent : l'agent par défaut passe aussi par la liste REST (comme Hermes Desktop).
+        fake.restSessions = true
+        val rest = HermesWebBackend(client).listSessions()
+        assertEquals(listOf("n1"), rest.map { it.id })
+        assertEquals(1_700_009_999_000L, rest[0].lastActive)
         client.close(logout = true)
     }
 

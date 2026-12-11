@@ -87,10 +87,15 @@ class HermesWebBackend(val client: HermesWebClient, private val profile: String?
 
     private fun seconds(v: Double?) = v?.let { if (it < 1e12) (it * 1000).toLong() else it.toLong() }
 
-    /** Liste REST du dashboard (triée par dernière activité, avec `last_active`). */
-    private suspend fun listSessionsRest(name: String, limit: Int): List<RemoteSession>? {
+    /**
+     * Liste REST du dashboard, celle qu'utilise Hermes Desktop (triée par dernière activité, avec
+     * `last_active`) : `/api/sessions` pour l'agent du serveur, `/api/profiles/sessions` pour un agent nommé.
+     */
+    private suspend fun listSessionsRest(name: String?, limit: Int): List<RemoteSession>? {
+        val q = mapOf("limit" to "${limit.coerceIn(1, 100)}", "order" to "recent", "exclude_sources" to "cron")
         val res = runCatching {
-            client.getJson("api/profiles/sessions", mapOf("profile" to name, "limit" to "$limit", "order" to "recent", "exclude_sources" to "cron"))
+            if (name == null) client.getJson("api/sessions", q)
+            else client.getJson("api/profiles/sessions", q + ("profile" to name))
         }.getOrNull() ?: return null
         val rows = res["sessions"] as? JsonArray ?: return null
         return rows.mapNotNull { r ->
@@ -108,9 +113,9 @@ class HermesWebBackend(val client: HermesWebClient, private val profile: String?
         }
     }
 
-    suspend fun listSessions(limit: Int = 50): List<RemoteSession> {
-        // Agent nommé : la route REST donne la date de dernière activité ; sinon (ou en échec) RPC.
-        agent?.let { name -> listSessionsRest(name, limit)?.let { return it } }
+    suspend fun listSessions(limit: Int = 100): List<RemoteSession> {
+        // REST d'abord (même liste que Hermes Desktop) ; RPC si le serveur ne l'expose pas.
+        listSessionsRest(agent, limit)?.let { return it }
         client.ensureConnected()
         val params = if (canonical) buildJsonObject { put("scope", "stored"); put("limit", limit); put("picker", true) }
         else buildJsonObject { put("limit", limit) }
