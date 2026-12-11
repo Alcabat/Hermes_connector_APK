@@ -13,6 +13,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.util.Base64
 import java.util.UUID
 
 data class RemoteSession(val id: String, val title: String, val preview: String, val startedAt: Long, val messageCount: Int, val lastActive: Long = startedAt)
@@ -111,6 +112,20 @@ class HermesWebBackend(val client: HermesWebClient, private val profile: String?
                 lastActive = seconds(o.num("last_active")) ?: started,
             )
         }
+    }
+
+    /**
+     * Transcription d'un message vocal par le serveur (route utilisée par Hermes Desktop, même
+     * moteur STT que l'agent). Null si le serveur n'expose pas la route ; "" si aucune parole.
+     */
+    suspend fun transcribe(audio: ByteArray, mime: String): String? {
+        val body = buildJsonObject {
+            put("data_url", "data:$mime;base64," + Base64.getEncoder().encodeToString(audio))
+            put("mime_type", mime)
+        }
+        val q = agent?.let { mapOf("profile" to it) }.orEmpty()
+        val res = client.postJson("api/audio/transcribe", body, q, timeoutMs = 120_000) ?: return null
+        return res.str("transcript").orEmpty().trim()
     }
 
     suspend fun listSessions(limit: Int = 100): List<RemoteSession> {

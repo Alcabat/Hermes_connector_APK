@@ -4,6 +4,30 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import android.Manifest
+import kotlinx.coroutines.delay
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.offset
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -183,6 +207,12 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
     val streaming by vm.streaming.collectAsState()
     val activity by vm.activity.collectAsState()
     val pending by vm.pending.collectAsState()
+    val voice by vm.voice.collectAsState()
+    val appCtx = LocalContext.current
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) vm.showToast("Micro autorisé : maintenez le bouton pour enregistrer")
+        else vm.showToast("Sans accès au micro, les vocaux sont désactivés")
+    }
     val vpn by vm.vpnState.collectAsState()
     val prompts by vm.prompts.collectAsState()
     val webState by vm.webState.collectAsState()
@@ -291,6 +321,13 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                 onAttach = { picker.launch(arrayOf("*/*")) },
                 onRemove = { vm.removeAttachment(it) },
                 onSend = { if (vm.send(input)) input = "" },
+                voice = voice, voiceEnabled = isWeb,
+                onVoiceStart = {
+                    if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) vm.startVoice()
+                    else { micPermission.launch(Manifest.permission.RECORD_AUDIO); false }
+                },
+                onVoiceEnd = { vm.stopVoice(it) },
+                voiceLevel = { vm.voiceLevel() },
                 onStop = { vm.stop() },
             )
         }
@@ -1063,6 +1100,8 @@ internal fun Composer(
     input: String, onInput: (String) -> Unit, placeholder: String, chip: String?,
     pending: List<Attachment>, streaming: Boolean, canSend: Boolean,
     onAttach: () -> Unit, onRemove: (Attachment) -> Unit, onSend: () -> Unit, onStop: () -> Unit,
+    voice: ChatViewModel.Voice = ChatViewModel.Voice.IDLE, voiceEnabled: Boolean = false,
+    onVoiceStart: () -> Boolean = { false }, onVoiceEnd: (send: Boolean) -> Unit = {}, voiceLevel: () -> Float = { 0f },
 ) {
     val colors = Hermes.colors
     val shape = RoundedCornerShape(12.dp)
@@ -1099,30 +1138,116 @@ internal fun Composer(
             }
             HorizontalDivider(color = colors.border.copy(alpha = 0.5f), thickness = 0.5.dp, modifier = Modifier.padding(top = 8.dp))
         }
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onAttach) { Icon(Icons.Default.Add, "Joindre un fichier", tint = colors.textSecondary) }
-            Box(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                if (input.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                BasicTextField(
-                    value = input, onValueChange = onInput, maxLines = 8,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(colors.brandInk),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
-                )
+        var cancelArmed by remember { mutableStateOf(false) }
+        var dragX by remember { mutableStateOf(0f) }
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
+            when (voice) {
+                ChatViewModel.Voice.RECORDING -> RecordingBar(cancelArmed, voiceLevel, Modifier.weight(1f).heightIn(min = 38.dp))
+                ChatViewModel.Voice.TRANSCRIBING -> Row(Modifier.weight(1f).heightIn(min = 38.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.brandInk)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Transcription du vocal…", style = MaterialTheme.typography.bodyLarge, color = colors.textSecondary)
+                }
+                else -> {
+                    IconButton(onClick = onAttach) { Icon(Icons.Default.Add, "Joindre un fichier", tint = colors.textSecondary) }
+                    Box(Modifier.weight(1f).padding(vertical = 11.dp)) {
+                        if (input.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BasicTextField(
+                            value = input, onValueChange = onInput, maxLines = 8,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = SolidColor(colors.brandInk),
+                            // Comme une messagerie : majuscule en début de phrase, correcteur, Entrée = nouvelle ligne.
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                autoCorrectEnabled = true,
+                                keyboardType = KeyboardType.Text,
+                                imeAction = ImeAction.Default,
+                            ),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                        )
+                    }
+                    if (chip != null && input.isEmpty()) {
+                        Text(chip, style = MaterialTheme.typography.labelLarge, color = colors.textSecondary, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp))
+                    }
+                }
             }
-            if (chip != null && input.isEmpty()) {
-                Text(chip, style = MaterialTheme.typography.labelLarge, color = colors.textSecondary, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp))
-            }
-            val enabled = streaming || canSend
-            Box(
-                Modifier.size(38.dp).clip(CircleShape).background(colors.ctaFill.copy(alpha = if (enabled) colors.ctaFill.alpha else 0.25f))
-                    .clickable(enabled = enabled) { if (streaming) onStop() else onSend() },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (streaming) Box(Modifier.size(12.dp).clip(RoundedCornerShape(2.dp)).background(colors.ctaInk))
-                else Icon(Icons.Default.ArrowUpward, "Envoyer", tint = colors.ctaInk, modifier = Modifier.size(19.dp))
+            val showMic = voiceEnabled && !streaming && input.isBlank() && pending.isEmpty()
+            if (showMic || voice != ChatViewModel.Voice.IDLE) {
+                val start by rememberUpdatedState(onVoiceStart)
+                val end by rememberUpdatedState(onVoiceEnd)
+                val density = LocalDensity.current
+                val cancelPx = with(density) { 90.dp.toPx() }
+                val recording = voice == ChatViewModel.Voice.RECORDING
+                val scale by animateFloatAsState(if (recording) 1.35f else 1f, label = "mic")
+                Box(
+                    Modifier.padding(bottom = 3.dp).offset { IntOffset(dragX.roundToInt().coerceAtMost(0), 0) }
+                        .size(38.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+                        .clip(CircleShape).background(if (recording && cancelArmed) colors.danger else colors.ctaFill)
+                        .semantics { contentDescription = "Maintenir pour enregistrer un vocal" }
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                down.consume()
+                                if (!start()) return@awaitEachGesture
+                                cancelArmed = false; dragX = 0f
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    dragX = c.position.x - down.position.x
+                                    cancelArmed = dragX < -cancelPx
+                                    c.consume()
+                                    if (!c.pressed) break
+                                }
+                                end(!cancelArmed)
+                                cancelArmed = false; dragX = 0f
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (voice == ChatViewModel.Voice.TRANSCRIBING) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.ctaInk)
+                    else Icon(if (cancelArmed) Icons.Default.Delete else Icons.Default.Mic, null, tint = colors.ctaInk, modifier = Modifier.size(20.dp))
+                }
+            } else {
+                val enabled = streaming || canSend
+                Box(
+                    Modifier.padding(bottom = 3.dp).size(38.dp).clip(CircleShape).background(colors.ctaFill.copy(alpha = if (enabled) colors.ctaFill.alpha else 0.25f))
+                        .clickable(enabled = enabled) { if (streaming) onStop() else onSend() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (streaming) Box(Modifier.size(12.dp).clip(RoundedCornerShape(2.dp)).background(colors.ctaInk))
+                    else Icon(Icons.Default.ArrowUpward, "Envoyer", tint = colors.ctaInk, modifier = Modifier.size(19.dp))
+                }
             }
         }
+    }
+}
+
+/** Pendant l'enregistrement : point rouge pulsé, durée, niveau sonore et consigne d'annulation. */
+@Composable
+private fun RecordingBar(cancelArmed: Boolean, level: () -> Float, modifier: Modifier) {
+    val colors = Hermes.colors
+    var elapsed by remember { mutableStateOf(0L) }
+    var lvl by remember { mutableStateOf(0f) }
+    LaunchedEffect(Unit) {
+        val t0 = System.currentTimeMillis()
+        while (true) { elapsed = System.currentTimeMillis() - t0; lvl = (lvl * 0.6f + level() * 0.4f); delay(80) }
+    }
+    val pulse by rememberInfiniteTransition(label = "rec").animateFloat(0.35f, 1f, infiniteRepeatable(tween(600), RepeatMode.Reverse), label = "dot")
+    Row(modifier.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).graphicsLayer { alpha = pulse }.clip(CircleShape).background(colors.danger))
+        Spacer(Modifier.width(10.dp))
+        val sec = elapsed / 1000
+        Text("%d:%02d".format(sec / 60, sec % 60), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(colors.fill)) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(lvl.coerceIn(0.05f, 1f)).background(colors.brandInk))
+        }
+        Spacer(Modifier.weight(1f))
+        Text(
+            if (cancelArmed) "Relâchez pour annuler" else "‹ Glissez pour annuler",
+            style = MaterialTheme.typography.labelLarge, color = if (cancelArmed) colors.danger else colors.textTertiary, maxLines = 1,
+            modifier = Modifier.padding(end = 10.dp),
+        )
     }
 }
 

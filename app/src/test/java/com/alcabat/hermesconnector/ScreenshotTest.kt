@@ -141,4 +141,34 @@ class ScreenshotTest {
         }
         save("suggestions")
     }
+
+    @Test
+    fun composerStates() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        rule.setContent {
+            HermesTheme {
+                Column(Modifier.fillMaxSize().background(Hermes.colors.canvas), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Composer(
+                        input = "", onInput = {}, placeholder = "Demandez à Hermes…", chip = null, pending = emptyList(),
+                        streaming = false, canSend = false, onAttach = {}, onRemove = {}, onSend = {}, onStop = {}, voiceEnabled = true,
+                    )
+                    Composer(
+                        input = "Salut Hermes.\nTu peux regarder mes mails ?", onInput = {}, placeholder = "", chip = null, pending = emptyList(),
+                        streaming = false, canSend = true, onAttach = {}, onRemove = {}, onSend = {}, onStop = {}, voiceEnabled = true,
+                    )
+                    Composer(
+                        input = "", onInput = {}, placeholder = "", chip = null, pending = emptyList(),
+                        streaming = false, canSend = false, onAttach = {}, onRemove = {}, onSend = {}, onStop = {},
+                        voice = com.alcabat.hermesconnector.ui.ChatViewModel.Voice.RECORDING, voiceEnabled = true, voiceLevel = { 0.6f },
+                    )
+                    Composer(
+                        input = "", onInput = {}, placeholder = "", chip = null, pending = emptyList(),
+                        streaming = false, canSend = false, onAttach = {}, onRemove = {}, onSend = {}, onStop = {},
+                        voice = com.alcabat.hermesconnector.ui.ChatViewModel.Voice.TRANSCRIBING, voiceEnabled = true,
+                    )
+                }
+            }
+        }
+        save("composer")
+    }
 }

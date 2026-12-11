@@ -100,10 +100,12 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         (application as HermesApp).foreground = true
         Notifier.clear(this)
+        vm.onForeground()
     }
 
     override fun onStop() {
         (application as HermesApp).foreground = false
+        vm.stopVoice(send = false)
         super.onStop()
     }
 

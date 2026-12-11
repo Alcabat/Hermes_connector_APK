@@ -28,6 +28,7 @@ import com.alcabat.hermesconnector.net.WebState
 import com.alcabat.hermesconnector.util.Files
 import com.alcabat.hermesconnector.util.LocalNetwork
 import com.alcabat.hermesconnector.util.Tailscale
+import com.alcabat.hermesconnector.util.VoiceRecorder
 import com.alcabat.hermesconnector.util.Notifier
 import com.alcabat.hermesconnector.WorkService
 import android.net.ConnectivityManager
@@ -605,7 +606,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _webState.value = web[p.id]?.backend?.client?.state?.value ?: WebState.Disconnected
             if (_current.value?.profileId != p.id || selectLatest) newWebConversation(p)
             _conversations.value = emptyList()
-            if (vpnReady(p) && tailscaleOk(p, prompt = false) && localNetworkOk(p, null)) refreshRemoteList(backendFor(p))
+            if (localNetworkOk(p, null)) connectWeb(p, quiet = false)
             return
         }
         val list = convRepo.list(p.id)
@@ -623,8 +624,50 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshConversations(quiet: Boolean = false) {
         val p = activeProfile.value ?: return
-        if (p.isWeb && !(vpnReady(p) && tailscaleOk(p, prompt = false) && !LocalNetwork.needsPermission(getApplication(), p))) return
-        viewModelScope.launch { if (p.isWeb) refreshRemoteList(backendFor(p), quiet) else reloadConversations(p, selectLatest = false) }
+        if (p.isWeb && LocalNetwork.needsPermission(getApplication(), p)) { if (!quiet) localNetworkOk(p, null); return }
+        viewModelScope.launch { if (p.isWeb) connectWeb(p, quiet) else reloadConversations(p, selectLatest = false) }
+    }
+
+    /** Retour au premier plan : rétablit la connexion si elle est tombée pendant la veille. */
+    fun onForeground() {
+        val p = activeProfile.value ?: return
+        if (!p.isWeb || _streaming.value) return
+        if (_webState.value is WebState.Connected || _webState.value is WebState.Connecting) return
+        refreshConversations(quiet = true)
+    }
+
+    /**
+     * Ouvre la connexion (tunnel si besoin, login, WebSocket) et relit l'historique. Aucune requête
+     * de prompt n'est rejouée : on ne fait que se connecter, avec quelques essais espacés (réseau
+     * encore en train de monter au lancement ou au déverrouillage).
+     */
+    private var connectJob: Job? = null
+    private suspend fun connectWeb(p: Profile, quiet: Boolean) {
+        if (p.connectionMode == ConnectionMode.WIREGUARD && !vpnReady(p)) {
+            if (wireGuard.permissionIntent() != null) { if (!quiet) _needVpnPermission.value = true; return }
+            if (!wireGuard.connect(p)) { if (!quiet) _toast.value = "Tunnel WireGuard indisponible"; return }
+        }
+        if (!tailscaleOk(p, prompt = !quiet)) return
+        val backend = backendFor(p)
+        connectJob?.cancel()
+        connectJob = viewModelScope.launch {
+            var attempt = 0
+            while (true) {
+                try { backend.client.ensureConnected(); break } catch (e: HermesWebException) {
+                    if (++attempt >= 4 || activeProfile.value?.id != p.id) {
+                        if (!quiet) _toast.value = e.message
+                        break
+                    }
+                    delay(1500L shl (attempt - 1))
+                }
+            }
+        }
+        refreshRemoteList(backend, quiet = true)
+        // La liste a pu échouer pendant que le réseau montait : on la relit une fois connecté.
+        if (_conversations.value.isEmpty()) {
+            connectJob?.join()
+            if (backend.client.state.value is WebState.Connected) refreshRemoteList(backend, quiet)
+        }
     }
 
     // ---------- Import des agents du serveur ----------
@@ -778,6 +821,52 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 backendFor(p).answer(prompt, choice, answers)
             } catch (e: HermesWebException) {
                 _toast.value = "Réponse non transmise : ${e.message}"
+            }
+        }
+    }
+
+    // ---------- Messages vocaux ----------
+    enum class Voice { IDLE, RECORDING, TRANSCRIBING }
+    private val recorder = VoiceRecorder(application)
+    private val _voice = MutableStateFlow(Voice.IDLE)
+    val voice = _voice.asStateFlow()
+
+    /** Les vocaux passent par la transcription du serveur web Hermes. */
+    fun voiceAvailable() = activeProfile.value?.isWeb == true
+
+    fun voiceLevel() = recorder.level()
+
+    fun startVoice(): Boolean {
+        if (_voice.value != Voice.IDLE || _streaming.value || !voiceAvailable()) return false
+        if (!recorder.start()) { _toast.value = "Micro indisponible"; return false }
+        _voice.value = Voice.RECORDING
+        return true
+    }
+
+    /** Fin de l'appui : [send] = false si l'utilisateur a glissé pour annuler. */
+    fun stopVoice(send: Boolean) {
+        if (_voice.value != Voice.RECORDING) return
+        if (!send) { recorder.cancel(); _voice.value = Voice.IDLE; return }
+        val (file, duration) = recorder.stop() ?: run { _voice.value = Voice.IDLE; _toast.value = "Enregistrement vide"; return }
+        if (duration < 700) { file.delete(); _voice.value = Voice.IDLE; _toast.value = "Maintenez le micro pour enregistrer"; return }
+        val p = activeProfile.value ?: run { file.delete(); _voice.value = Voice.IDLE; return }
+        _voice.value = Voice.TRANSCRIBING
+        viewModelScope.launch {
+            try {
+                if (!vpnReady(p) || !tailscaleOk(p) || LocalNetwork.needsPermission(getApplication(), p)) {
+                    _toast.value = "Serveur injoignable : vocal non envoyé"; return@launch
+                }
+                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                when (val text = backendFor(p).transcribe(bytes, "audio/mp4")) {
+                    null -> _toast.value = "Ce serveur Hermes ne propose pas la transcription vocale (mettez-le à jour)."
+                    "" -> _toast.value = "Aucune parole détectée"
+                    else -> send(text)
+                }
+            } catch (e: HermesWebException) {
+                _toast.value = "Transcription impossible : ${e.message}"
+            } finally {
+                withContext(Dispatchers.IO) { file.delete() }
+                _voice.value = Voice.IDLE
             }
         }
     }
@@ -1045,6 +1134,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        recorder.cancel()
         WorkService.stop(app)
         runCatching { getApplication<Application>().getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback) }
         web.values.forEach { closeEntry(it, logout = false) }

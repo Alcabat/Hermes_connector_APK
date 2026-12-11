@@ -218,19 +218,31 @@ class HermesWebClient(
      * GET JSON authentifié (cookie de session) sur une route REST du dashboard, ex. `api/profiles`.
      * Reconnexion automatique une fois si la session a expiré. Retourne null si la route n'existe pas (404).
      */
-    suspend fun getJson(path: String, query: Map<String, String> = emptyMap()): JsonObject? = withContext(Dispatchers.IO) {
+    suspend fun getJson(path: String, query: Map<String, String> = emptyMap()): JsonObject? = restJson(path, query, null)
+
+    /** POST JSON authentifié sur le dashboard (null si la route n'existe pas : 404). */
+    suspend fun postJson(path: String, body: JsonObject, query: Map<String, String> = emptyMap(), timeoutMs: Long = 30_000): JsonObject? =
+        restJson(path, query, body, timeoutMs)
+
+    private suspend fun restJson(path: String, query: Map<String, String>, post: JsonObject?, timeoutMs: Long? = null): JsonObject? = withContext(Dispatchers.IO) {
         if (!loggedIn) login()
         val u = base.newBuilder().addPathSegments(path.trimStart('/')).apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
-        fun call(): Pair<Int, JsonObject?> = http.newCall(Request.Builder().url(u).header("Origin", origin).get().build()).execute().use { r ->
-            r.code to (if (r.isSuccessful) r.jsonBody() else null)
+        val client = if (timeoutMs != null) http.newBuilder().readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS).build() else http
+        fun call(): Triple<Int, JsonObject?, String?> {
+            val b = Request.Builder().url(u).header("Origin", origin)
+            if (post != null) b.post(post.toString().toRequestBody("application/json".toMediaType())) else b.get()
+            return client.newCall(b.build()).execute().use { r ->
+                val o = r.jsonBody()
+                Triple(r.code, if (r.isSuccessful) o else null, (o?.get("detail") as? JsonPrimitive)?.contentOrNull)
+            }
         }
         try {
-            var (code, body) = call()
-            if (code == 401) { loggedIn = false; login(); call().also { code = it.first; body = it.second } }
+            var (code, body, detail) = call()
+            if (code == 401) { loggedIn = false; login(); call().also { code = it.first; body = it.second; detail = it.third } }
             when {
                 code == 404 -> null
                 code == 403 -> throw HermesWebException("Accès refusé par le serveur ($path).", 403)
-                code !in 200..299 -> throw HermesWebException("Erreur serveur sur $path (HTTP $code).", code)
+                code !in 200..299 -> throw HermesWebException(detail?.take(200) ?: "Erreur serveur sur $path (HTTP $code).", code)
                 else -> body ?: throw HermesWebException("Réponse illisible ($path).")
             }
         } catch (e: IOException) {
