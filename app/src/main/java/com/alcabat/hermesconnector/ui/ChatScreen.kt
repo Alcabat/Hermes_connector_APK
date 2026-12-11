@@ -4,6 +4,8 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
@@ -283,8 +285,16 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
             val messages = conv?.messages.orEmpty()
             val listState = rememberLazyListState()
             val last = messages.lastOrNull()
-            LaunchedEffect(messages.size, last?.content?.length, last?.tools?.size) {
-                if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex, Int.MAX_VALUE / 2)
+            // Suit la réponse seulement si l'on est en bas : remonter pour relire n'est plus interrompu.
+            var follow by remember(conv?.id) { mutableStateOf(true) }
+            LaunchedEffect(listState) {
+                snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+                    .collect { (scrolling, canForward) -> if (scrolling) follow = !canForward }
+            }
+            LaunchedEffect(messages.size) { if (last?.role == Role.USER) follow = true }
+            LaunchedEffect(messages.size, last?.content?.length, last?.reasoning?.length, last?.tools?.size, follow) {
+                // +1 : la puce de l'agent occupe le premier élément de la liste.
+                if (follow && messages.isNotEmpty()) listState.scrollToItem(messages.size, Int.MAX_VALUE / 2)
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (messages.isEmpty()) {
@@ -301,10 +311,18 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                 ) {
                     if (messages.isNotEmpty()) item(key = "agent-chip") { AgentChip(profile?.name ?: "Hermes") }
                     items(messages, key = { it.id }) { m ->
-                        val live = streaming && m == messages.last()
+                        val live = streaming && m.id == last?.id
                         if (m.role == Role.USER) UserMessage(m, actions)
                         else AssistantMessage(m, profile?.showReasoning == true, live, actions)
                     }
+                }
+                if (!follow && messages.isNotEmpty()) {
+                    Box(
+                        Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 10.dp).size(38.dp)
+                            .clip(CircleShape).background(colors.card).border(0.5.dp, colors.border, CircleShape)
+                            .clickable { follow = true },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Default.KeyboardArrowDown, "Aller en bas", tint = colors.textSecondary) }
                 }
             }
 
@@ -923,7 +941,7 @@ internal fun AssistantMessage(m: ChatMessage, showReasoning: Boolean, live: Bool
                     .border(0.5.dp, colors.danger.copy(alpha = 0.4f), RoundedCornerShape(6.dp)).padding(12.dp),
             ) { Text(m.content, style = MaterialTheme.typography.bodyMedium, color = colors.danger) }
             m.content.isEmpty() && live -> if (m.tools.isEmpty()) TypingDots()
-            else -> AssistantContent(m.content, actions)
+            else -> AssistantContent(m.content, actions, live)
         }
         if (!live) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1074,7 +1092,7 @@ private fun AttachmentPreview(a: Attachment, actions: FileActions) {
     val colors = Hermes.colors
     if (a.isImage) {
         val bmp = remember(a.payload) {
-            Files.decodeDataUrl(a.payload)?.second?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+            Files.decodeDataUrl(a.payload)?.second?.let { Files.decodeForDisplay(it, maxSide = 512)?.asImageBitmap() }
         }
         if (bmp != null) {
             Image(bmp, a.name, contentScale = ContentScale.Crop, modifier = Modifier.size(180.dp).clip(RoundedCornerShape(8.dp)))

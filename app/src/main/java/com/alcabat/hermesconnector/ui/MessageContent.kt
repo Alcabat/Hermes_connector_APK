@@ -1,6 +1,10 @@
 package com.alcabat.hermesconnector.ui
 
 import android.graphics.BitmapFactory
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.runtime.produceState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -105,19 +109,21 @@ fun markdownToAnnotated(text: String, codeBg: androidx.compose.ui.graphics.Color
     val lines = text.split('\n')
     lines.forEachIndexed { i, rawLine ->
         var line = rawLine
-        val heading = Regex("^(#{1,6})\\s+(.*)").find(line)
+        val heading = mdHeading.find(line)
         if (heading != null) {
             withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = (20 - heading.groupValues[1].length * 1.5).sp)) {
                 appendInline(heading.groupValues[2], codeBg)
             }
         } else {
-            Regex("^(\\s*)[-*+]\\s+").find(line)?.let { line = it.groupValues[1] + "• " + line.substring(it.range.last + 1) }
+            mdBullet.find(line)?.let { line = it.groupValues[1] + "• " + line.substring(it.range.last + 1) }
             appendInline(line, codeBg)
         }
         if (i < lines.lastIndex) append('\n')
     }
 }
 
+private val mdHeading = Regex("^(#{1,6})\\s+(.*)")
+private val mdBullet = Regex("^(\\s*)[-*+]\\s+")
 private val inline = Regex("(\\*\\*[^*]+\\*\\*|__[^_]+__|`[^`]+`|\\*[^*\\s][^*]*\\*|\\[[^\\]]+]\\([^)]+\\))")
 
 private fun AnnotatedString.Builder.appendInline(s: String, codeBg: androidx.compose.ui.graphics.Color) {
@@ -149,16 +155,19 @@ class FileActions(
 )
 
 @Composable
-fun AssistantContent(text: String, actions: FileActions) {
+fun AssistantContent(text: String, actions: FileActions, live: Boolean = false) {
     val blocks = remember(text) { parseBlocks(text) }
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { b ->
             when (b) {
-                is Block.Text -> SelectionContainer { Text(markdownToAnnotated(b.text, codeBg), style = MaterialTheme.typography.bodyLarge) }
+                is Block.Text -> {
+                    val annotated = remember(b.text, codeBg) { markdownToAnnotated(b.text, codeBg) }
+                    SelectionContainer { Text(annotated, style = MaterialTheme.typography.bodyLarge) }
+                }
                 is Block.Code -> CodeBlock(b, actions)
                 is Block.Image -> ImageBlock(b, actions)
-                is Block.ServerFile -> ServerFileBlock(b.path, actions)
+                is Block.ServerFile -> ServerFileBlock(b.path, actions, live)
             }
         }
     }
@@ -198,11 +207,11 @@ private fun ImageBlock(b: Block.Image, actions: FileActions) {
         return
     }
     val (mime, bytes) = decoded
-    val bmp = remember(b.url) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+    val bmp by produceState<ImageBitmap?>(null, b.url) { value = withContext(Dispatchers.Default) { Files.decodeForDisplay(bytes)?.asImageBitmap() } }
     Column {
-        if (bmp != null) {
+        bmp?.let { img ->
             Image(
-                bmp, b.alt, contentScale = ContentScale.FillWidth,
+                img, b.alt, contentScale = ContentScale.FillWidth,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(8.dp)),
             )
         }
@@ -219,7 +228,7 @@ private val imageExt = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
 
 /** Fichier produit par l'agent sur le serveur : aperçu (images) et boutons Enregistrer / Ouvrir / Partager. */
 @Composable
-private fun ServerFileBlock(path: String, actions: FileActions) {
+private fun ServerFileBlock(path: String, actions: FileActions, live: Boolean = false) {
     val name = path.substringAfterLast('/').ifBlank { "fichier" }
     val ext = name.substringAfterLast('.', "").lowercase()
     val loader = actions.loadRemote
@@ -248,17 +257,18 @@ private fun ServerFileBlock(path: String, actions: FileActions) {
         }
     }
 
-    if (ext in imageExt) {
+    // Pendant le streaming, le chemin peut être incomplet : on attend la fin pour télécharger.
+    if (ext in imageExt && !live) {
         androidx.compose.runtime.LaunchedEffect(path) { if (data == null) withData { _, _ -> } }
     }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp)
     ) {
-        val bmp = androidx.compose.runtime.remember(data) {
-            data?.takeIf { it.first.startsWith("image/") || ext in imageExt }?.second?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+        val bmp by produceState<ImageBitmap?>(null, data) {
+            value = data?.takeIf { it.first.startsWith("image/") || ext in imageExt }?.second?.let { withContext(Dispatchers.Default) { Files.decodeForDisplay(it)?.asImageBitmap() } }
         }
-        if (bmp != null) {
-            Image(bmp, name, contentScale = ContentScale.FillWidth,
+        bmp?.let { img ->
+            Image(img, name, contentScale = ContentScale.FillWidth,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(8.dp)))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {

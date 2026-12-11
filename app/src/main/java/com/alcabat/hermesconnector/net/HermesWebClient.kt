@@ -103,12 +103,8 @@ class HermesWebClient(
     /** Origine envoyée dans l'en-tête Origin (contrôles CSRF/Origin du serveur). */
     val origin: String = base.scheme + "://" + base.host + (if (base.port != HttpUrl.defaultPort(base.scheme)) ":${base.port}" else "")
     private val cookieJar = MemoryCookieJar()
-    private val http = OkHttpClient.Builder()
-        .cookieJar(cookieJar)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .build()
+    // Pool de connexions et threads partagés entre agents ; cookies (session) propres à chaque connexion.
+    private val http = sharedHttp.newBuilder().cookieJar(cookieJar).build()
 
     private val _state = MutableStateFlow<WebState>(WebState.Disconnected)
     val state: StateFlow<WebState> = _state.asStateFlow()
@@ -527,6 +523,13 @@ class HermesWebClient(
     }
 
     companion object {
+        private val sharedHttp: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(120, TimeUnit.SECONDS)
+                .build()
+        }
         const val MAX_DOWNLOAD_BYTES = 100L * 1024 * 1024
 
         fun normalizeBase(raw: String): HttpUrl {

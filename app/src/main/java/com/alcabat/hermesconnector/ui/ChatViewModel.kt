@@ -281,6 +281,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Met de côté le tour affiché s'il est en cours (appelé avant de quitter la conversation). */
     private fun parkForeground() {
+        flushDeltas(fg)
         val p = activeProfile.value ?: return
         val sid = liveSessionId ?: return
         if (!p.isWeb || (!_streaming.value && _prompts.value.isEmpty())) return
@@ -292,6 +293,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun restoreTurn(t: BgTurn): Boolean {
         val p = activeProfile.value ?: return false
         if (p.id != t.profileId) return false
+        flushDeltas(t)
         bg.remove(t.sessionId); publishBg()
         if (web[p.id]?.backend?.client?.state?.value !is WebState.Connected) return false
         liveSessionId = t.sessionId; executionGeneration = t.generation; webAssistantId = t.assistantId
@@ -541,6 +543,30 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return m.id
     }
 
+    // Fragments de texte regroupés (~50 ms) : un seul rafraîchissement de l'écran pour plusieurs
+    // fragments, au lieu de re-découper et re-mettre en page toute la réponse à chacun.
+    private class Pending { val content = StringBuilder(); val reasoning = StringBuilder() }
+    private val pendingDeltas = LinkedHashMap<Turn, Pending>()
+    private var flushJob: Job? = null
+
+    private fun queueDelta(turn: Turn, text: String, reasoning: Boolean) {
+        val p = pendingDeltas.getOrPut(turn) { Pending() }
+        (if (reasoning) p.reasoning else p.content).append(text)
+        if (flushJob?.isActive != true) flushJob = viewModelScope.launch { delay(50); flushDeltas() }
+    }
+
+    /** Applique les fragments en attente (de [only], ou de tous les tours). */
+    private fun flushDeltas(only: Turn? = null) {
+        val turns = if (only != null) listOfNotNull(only.takeIf { it in pendingDeltas }) else pendingDeltas.keys.toList()
+        for (t in turns) {
+            val p = pendingDeltas.remove(t) ?: continue
+            if (p.content.isEmpty() && p.reasoning.isEmpty()) continue
+            ensureAssistant(t)
+            updateAssistant(t) { it.copy(content = it.content + p.content, reasoning = it.reasoning + p.reasoning) }
+        }
+        if (pendingDeltas.isEmpty()) { flushJob?.cancel(); flushJob = null }
+    }
+
     private fun str(e: GatewayEvent, k: String) = (e.payload[k] as? JsonPrimitive)?.contentOrNull
     private fun toolId(e: GatewayEvent) = str(e, "tool_id") ?: str(e, "tool_call_id") ?: str(e, "call_id") ?: str(e, "id")
 
@@ -573,15 +599,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (e.type == "sessions.changed") { if (turn === fg) viewModelScope.launch { refreshRemoteList(backend) }; return }
         if (sid == null || (e.sessionId != null && e.sessionId != sid)) return
         e.executionGeneration?.let { g -> if (g >= (turn.generation ?: -1)) turn.generation = g }
+        // Tout autre événement passe après le texte déjà reçu (ordre conservé).
+        if (e.type != "message.delta" && e.type != "reasoning.delta" && e.type != "thinking.delta") flushDeltas(turn)
         when (e.type) {
             "message.start" -> { turn.streaming = true; ensureAssistant(turn) }
             "message.delta" -> {
                 val t = str(e, "text") ?: return
-                ensureAssistant(turn); updateAssistant(turn) { it.copy(content = it.content + t) }; turn.activity = null
+                queueDelta(turn, t, reasoning = false); turn.activity = null
             }
             "reasoning.delta", "thinking.delta" -> {
                 val t = str(e, "text") ?: return
-                ensureAssistant(turn); updateAssistant(turn) { it.copy(reasoning = it.reasoning + t) }
+                queueDelta(turn, t, reasoning = true)
             }
             "tool.start" -> {
                 val name = str(e, "name") ?: str(e, "tool") ?: "outil"
@@ -1239,6 +1267,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Quitte la conversation affichée (le tour continue côté serveur web). */
     private fun detach() {
         parkForeground()
+        pendingDeltas.remove(fg)
         streamJob?.cancel()
         streamJob = null
         if (activeProfile.value?.isWeb == true) {

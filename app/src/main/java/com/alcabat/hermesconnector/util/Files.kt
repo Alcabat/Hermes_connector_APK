@@ -87,6 +87,19 @@ object Files {
         return Attachment(name, mime, bytes.size.toLong(), String(bytes, Charsets.UTF_8), isImage = false)
     }
 
+    /**
+     * Décodage pour l'affichage, réduit à [maxSide] px (puissance de 2) : une photo de 12 Mpx
+     * occuperait ~48 Mo en mémoire décodée pour un aperçu de quelques centaines de pixels.
+     */
+    fun decodeForDisplay(bytes: ByteArray, maxSide: Int = 1440): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
     /** Réduit et recompresse l'image si nécessaire ; formats exotiques convertis en JPEG. */
     private fun encodeImage(bytes: ByteArray, mime: String): Pair<String, ByteArray> {
         val passthrough = mime in setOf("image/png", "image/jpeg", "image/gif", "image/webp")
