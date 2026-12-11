@@ -11,6 +11,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.animation.fadeOut
@@ -252,9 +254,12 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (messages.isEmpty()) {
-                    Welcome(profile, status, if (isWeb) webState else null, onSuggestion = { input = it })
-                }
-                LazyColumn(
+                    Welcome(
+                        profile, status, if (isWeb) webState else null,
+                        onSend = { vm.sendSuggestion(it) },
+                        onChange = { vm.updateSuggestions(it) },
+                    )
+                } else LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -776,10 +781,16 @@ fun Avatar(name: String, size: Dp = 32.dp) {
 // ---------------------------------------------------------------- Accueil
 
 @Composable
-private fun Welcome(profile: Profile?, status: Status, web: WebState?, onSuggestion: (String) -> Unit) {
+private fun Welcome(
+    profile: Profile?, status: Status, web: WebState?,
+    onSend: (com.alcabat.hermesconnector.data.Suggestion) -> Unit,
+    onChange: (List<com.alcabat.hermesconnector.data.Suggestion>) -> Unit,
+) {
     val colors = Hermes.colors
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+    val minH = maxHeight
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 28.dp),
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = minH).padding(horizontal = 22.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("☤", color = colors.brandInk, fontSize = 52.sp)
@@ -805,22 +816,8 @@ private fun Welcome(profile: Profile?, status: Status, web: WebState?, onSuggest
             Text(web.message, style = MaterialTheme.typography.bodySmall, color = colors.danger, textAlign = TextAlign.Center)
         }
         Spacer(Modifier.height(24.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf(
-                "Résume mes derniers fichiers",
-                "Qu'as-tu fait aujourd'hui ?",
-                "Planifie une tâche récurrente",
-            ).forEach { s ->
-                Text(
-                    s, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).border(0.5.dp, colors.border, RoundedCornerShape(8.dp))
-                        .clickable { onSuggestion(s) }.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
-        }
+        if (profile != null) SuggestionGrid(profile.suggestions, onSend = onSend, onChange = onChange)
+    }
     }
 }
 

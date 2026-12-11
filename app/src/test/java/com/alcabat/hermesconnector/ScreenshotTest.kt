@@ -31,6 +31,8 @@ import com.alcabat.hermesconnector.ui.Hermes
 import com.alcabat.hermesconnector.ui.HermesTheme
 import com.alcabat.hermesconnector.ui.Sidebar
 import com.alcabat.hermesconnector.ui.Status
+import com.alcabat.hermesconnector.ui.SuggestionGrid
+import com.alcabat.hermesconnector.data.Suggestion
 import com.alcabat.hermesconnector.ui.UserMessage
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -125,5 +127,18 @@ class ScreenshotTest {
             }
         }
         save("conversation")
+    }
+
+    @Test
+    fun welcomeSuggestions() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        rule.setContent {
+            HermesTheme {
+                Column(Modifier.fillMaxSize().background(Hermes.colors.canvas).padding(22.dp)) {
+                    SuggestionGrid(Suggestion.defaults, onSend = {}, onChange = {})
+                }
+            }
+        }
+        save("suggestions")
     }
 }

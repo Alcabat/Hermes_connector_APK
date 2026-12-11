@@ -44,7 +44,12 @@ data class Profile(
     val showReasoning: Boolean = false,
     val connectionMode: ConnectionMode = ConnectionMode.DIRECT,
     val wireGuardConfig: String = "",
+    /** Raccourcis affichés au début d'une conversation (personnalisables). */
+    val suggestions: List<Suggestion> = Suggestion.defaults,
 ) {
+    /** Ce qui change la connexion (une modification des raccourcis ne doit pas la relancer). */
+    fun connectionKey() = listOf(id, serverType, baseUrl, username, password, apiKey, hermesProfile, connectionMode, wireGuardConfig).hashCode()
+
     /** Racine de l'API pour ce profil, sans slash final. */
     fun apiRoot(): String {
         val base = baseUrl.trim().trimEnd('/').removeSuffix("/v1")
@@ -104,3 +109,16 @@ data class Conversation(
     val remote: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis(),
 )
+
+/** Raccourci de démarrage : [label] affiché, [prompt] envoyé tel quel à l'agent. */
+@Serializable
+data class Suggestion(val label: String, val prompt: String) {
+    companion object {
+        val defaults = listOf(
+            Suggestion("📅 Résumer mon agenda", "Résume mon agenda d'aujourd'hui et des 7 prochains jours : rendez-vous, conflits éventuels et ce que je dois préparer."),
+            Suggestion("✉️ Mes derniers mails", "Quels sont mes derniers e-mails importants ? Résume-les et signale ceux qui attendent une réponse de ma part."),
+            Suggestion("🔁 Préparer une routine", "Aide-moi à préparer une routine récurrente : pose-moi d'abord les questions utiles (quoi, quand, à quelle fréquence, où m'envoyer le résultat), puis crée-la."),
+            Suggestion("🗂️ Mes fichiers récents", "Liste les fichiers que tu as créés ou modifiés récemment pour moi, avec une ligne de résumé pour chacun."),
+        )
+    }
+}

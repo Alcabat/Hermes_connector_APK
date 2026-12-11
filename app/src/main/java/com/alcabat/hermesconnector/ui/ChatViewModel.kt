@@ -12,6 +12,7 @@ import com.alcabat.hermesconnector.data.Conversation
 import com.alcabat.hermesconnector.data.Profile
 import com.alcabat.hermesconnector.data.Role
 import com.alcabat.hermesconnector.data.ServerType
+import com.alcabat.hermesconnector.data.Suggestion
 import com.alcabat.hermesconnector.data.ToolState
 import com.alcabat.hermesconnector.data.ToolStep
 import com.alcabat.hermesconnector.net.ConnectionTest
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -185,7 +187,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             application.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(netCallback)
         }
         viewModelScope.launch {
-            activeProfile.collect { p -> reloadConversations(p, selectLatest = true) }
+            activeProfile.distinctUntilChanged { a, b -> a?.connectionKey() == b?.connectionKey() }.collect { p -> reloadConversations(p, selectLatest = true) }
         }
     }
 
@@ -226,6 +228,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (profilesRepo.profiles.value.size == 1) profilesRepo.setActive(p.id)
         if (p.id == activeProfile.value?.id) viewModelScope.launch { reloadConversations(p, selectLatest = true) }
         _screen.value = Screen.Profiles
+    }
+
+    // ---------- Raccourcis de démarrage ----------
+    /** Envoie directement le prompt du raccourci. */
+    fun sendSuggestion(s: Suggestion): Boolean = send(s.prompt)
+
+    /** Modifie les raccourcis du profil actif sans relancer la connexion. */
+    fun updateSuggestions(list: List<Suggestion>) {
+        val p = activeProfile.value ?: return
+        profilesRepo.upsert(p.copy(suggestions = list))
     }
 
     fun deleteProfile(p: Profile) {

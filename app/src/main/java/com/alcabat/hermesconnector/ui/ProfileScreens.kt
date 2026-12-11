@@ -255,6 +255,14 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
                 p = p.copy(showReasoning = it)
             }
 
+            Text("Raccourcis de démarrage", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Affichés au début d'une conversation ; un toucher envoie le message à l'agent. " +
+                    "Ils supposent que l'agent a les outils correspondants (agenda, mails…).",
+                style = MaterialTheme.typography.bodySmall, color = Hermes.colors.textTertiary,
+            )
+            SuggestionEditor(p.suggestions) { p = p.copy(suggestions = it) }
+
             Text("Connexion", style = MaterialTheme.typography.titleMedium)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 SegmentedButton(
