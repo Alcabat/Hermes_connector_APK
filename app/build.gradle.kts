@@ -14,8 +14,8 @@ android {
         applicationId = "com.alcabat.hermesconnector"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.3.1"
+        versionCode = 9
+        versionName = "1.3.2"
     }
 
     signingConfigs {

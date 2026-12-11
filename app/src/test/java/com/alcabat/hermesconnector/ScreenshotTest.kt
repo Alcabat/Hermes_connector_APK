@@ -61,9 +61,14 @@ class ScreenshotTest {
     }
 
     @Test
-    fun sidebarAndChat() {
+    fun sidebarAndChat() = sidebar(false, "sidebar")
+
+    @Test
+    fun allConversations() = sidebar(true, "sidebar-all")
+
+    private fun sidebar(all: Boolean, file: String) {
         assumeTrue(System.getenv("SCREENSHOTS") != null)
-        val convs = listOf("Salut hermes", "Réparer le conteneur de bob", "Liste de courses", "Facture EDF").mapIndexed { i, t ->
+        val convs = listOf("Salut hermes", "Réparer le conteneur de bob", "Liste de courses", "Facture EDF", "Vacances d'été", "Mise à jour du NAS", "Recette du gâteau").mapIndexed { i, t ->
             Conversation(profileId = agents[1].id, title = t, updatedAt = now - i * 86_400_000L * (i + 1))
         }
         rule.setContent {
@@ -76,12 +81,13 @@ class ScreenshotTest {
                             isWeb = true, status = Status(c.success, "Connecté · Tailscale"), streaming = true,
                             onNew = {}, onRefresh = {}, onOpen = {}, onRename = {}, onDelete = {},
                             onSelectProfile = {}, onAddAgent = {}, onEditAgent = {}, onManageProfiles = {},
+                            startOnAll = all,
                         )
                     }
                 }
             }
         }
-        save("sidebar")
+        save(file)
     }
 
     @Test

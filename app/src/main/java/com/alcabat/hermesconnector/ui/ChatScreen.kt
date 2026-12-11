@@ -11,6 +11,15 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.AnimatedContent
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -406,11 +415,141 @@ internal fun Sidebar(
     onRename: (Conversation) -> Unit, onDelete: (Conversation) -> Unit,
     onSelectProfile: (String) -> Unit, onAddAgent: (Profile) -> Unit,
     onEditAgent: (Profile) -> Unit, onManageProfiles: () -> Unit,
+    startOnAll: Boolean = false,
+) {
+    // Deux pages : l'accueil (3 dernières conversations par agent) et la liste complète,
+    // qui glisse de la droite vers la gauche.
+    var all by rememberSaveable { mutableStateOf(startOnAll) }
+    BackHandler(enabled = all) { all = false }
+    AnimatedContent(
+        targetState = all,
+        transitionSpec = {
+            if (targetState) slideInHorizontally { it } togetherWith slideOutHorizontally { -it / 3 } + fadeOut()
+            else slideInHorizontally { -it / 3 } + fadeIn() togetherWith slideOutHorizontally { it }
+        },
+        label = "sidebar",
+    ) { showAll ->
+        if (showAll && profile != null) {
+            AllConversations(
+                profile, conversations, currentId, isWeb,
+                onBack = { all = false }, onNew = onNew, onRefresh = onRefresh,
+                onOpen = { onOpen(it); all = false }, onRename = onRename, onDelete = onDelete,
+            )
+        } else {
+            SidebarMain(
+                profile, profiles, conversations, currentId, isWeb, status, streaming,
+                onNew, onRefresh, onOpen, onRename, onDelete, onSelectProfile, onAddAgent, onEditAgent, onManageProfiles,
+                onShowAll = { all = true },
+            )
+        }
+    }
+}
+
+/** Page « toutes les conversations » de l'agent actif. */
+@Composable
+private fun AllConversations(
+    profile: Profile, conversations: List<Conversation>, currentId: String?, isWeb: Boolean,
+    onBack: () -> Unit, onNew: () -> Unit, onRefresh: () -> Unit, onOpen: (Conversation) -> Unit,
+    onRename: (Conversation) -> Unit, onDelete: (Conversation) -> Unit,
+) {
+    val colors = Hermes.colors
+    var query by rememberSaveable { mutableStateOf("") }
+    val list = conversations.filter { query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) }
+        .sortedByDescending { it.updatedAt }
+    Column(Modifier.fillMaxSize().background(colors.sidebar)) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = colors.textSecondary) }
+            Avatar(profile.name, 30.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(profile.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${conversations.size} conversation${if (conversations.size > 1) "s" else ""}",
+                    style = MaterialTheme.typography.labelSmall, color = colors.textTertiary,
+                )
+            }
+            if (isWeb) IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Actualiser", tint = colors.textSecondary) }
+            IconButton(onClick = onNew) { Icon(Icons.Default.EditNote, "Nouveau chat", tint = colors.textSecondary) }
+        }
+        Text(
+            "Conversations", fontFamily = Oswald, fontWeight = FontWeight.Medium, fontSize = 28.sp,
+            modifier = Modifier.padding(start = 18.dp, top = 6.dp, bottom = 8.dp),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp).clip(RoundedCornerShape(6.dp)).background(colors.fill)
+                .border(0.5.dp, colors.border, RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Search, null, tint = colors.textTertiary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f)) {
+                if (query.isEmpty()) Text("Rechercher", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
+                BasicTextField(
+                    query, { query = it }, singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(colors.brandInk), modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 12.dp)) {
+            if (list.isEmpty()) {
+                item {
+                    Text(
+                        if (query.isBlank()) "Aucune conversation" else "Aucun résultat",
+                        style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+            var lastGroup: String? = null
+            list.forEach { c ->
+                val g = dayGroup(c.updatedAt)
+                if (g != lastGroup) {
+                    lastGroup = g
+                    item(key = "g-$g") {
+                        Text(
+                            g.uppercase(), style = MaterialTheme.typography.labelSmall, letterSpacing = 0.08.em,
+                            color = colors.textTertiary, modifier = Modifier.padding(start = 26.dp, top = 14.dp, bottom = 4.dp),
+                        )
+                    }
+                }
+                item(key = c.id) {
+                    SessionRow(c, c.id == currentId, onOpen = { onOpen(c) }, onRename = { onRename(c) }, onDelete = { onDelete(c) })
+                }
+            }
+        }
+        Spacer(Modifier.navigationBarsPadding())
+    }
+}
+
+private fun dayGroup(ts: Long): String {
+    val now = Calendar.getInstance()
+    val d = Calendar.getInstance().apply { timeInMillis = ts }
+    fun startOfDay(c: Calendar) = (c.clone() as Calendar).apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val days = ((startOfDay(now) - startOfDay(d)) / 86_400_000L).toInt()
+    return when {
+        days <= 0 -> "Aujourd'hui"
+        days == 1 -> "Hier"
+        days < 7 -> "7 derniers jours"
+        days < 30 -> "30 derniers jours"
+        else -> "Plus ancien"
+    }
+}
+
+@Composable
+private fun SidebarMain(
+    profile: Profile?, profiles: List<Profile>, conversations: List<Conversation>, currentId: String?,
+    isWeb: Boolean, status: Status, streaming: Boolean,
+    onNew: () -> Unit, onRefresh: () -> Unit, onOpen: (Conversation) -> Unit,
+    onRename: (Conversation) -> Unit, onDelete: (Conversation) -> Unit,
+    onSelectProfile: (String) -> Unit, onAddAgent: (Profile) -> Unit,
+    onEditAgent: (Profile) -> Unit, onManageProfiles: () -> Unit,
+    onShowAll: () -> Unit,
 ) {
     val colors = Hermes.colors
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
-    var shown by rememberSaveable(profile?.id) { mutableStateOf(20) }
     val groups = profiles.groupBy { serverKey(it) }
     val activeKey = profile?.let { serverKey(it) }
 
@@ -503,18 +642,24 @@ internal fun Sidebar(
                                 )
                             }
                         }
-                        items(filtered.take(shown), key = { "c-" + it.id }) { c ->
+                        items(if (query.isBlank()) filtered.take(3) else filtered, key = { "c-" + it.id }) { c ->
                             Box(Modifier.fillMaxWidth().background(colors.fill).padding(horizontal = 8.dp)) {
                                 SessionRow(c, c.id == currentId, onOpen = { onOpen(c) }, onRename = { onRename(c) }, onDelete = { onDelete(c) })
                             }
                         }
-                        if (filtered.size > shown) {
+                        if (query.isBlank() && filtered.size > 3) {
                             item(key = "more-${a.id}") {
-                                Text(
-                                    "Voir plus", style = MaterialTheme.typography.labelMedium, color = colors.textTertiary,
-                                    modifier = Modifier.fillMaxWidth().background(colors.fill).clickable { shown += 20 }
-                                        .padding(horizontal = 24.dp, vertical = 10.dp),
-                                )
+                                Box(Modifier.fillMaxWidth().background(colors.fill).padding(horizontal = 8.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable(onClick = onShowAll)
+                                            .padding(start = 26.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("Afficher plus", style = MaterialTheme.typography.labelLarge, color = colors.brandInk, modifier = Modifier.weight(1f))
+                                        Text("${filtered.size}", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.brandInk, modifier = Modifier.size(20.dp))
+                                    }
+                                }
                             }
                         }
                     }
