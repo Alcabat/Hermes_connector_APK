@@ -4,6 +4,11 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.runtime.MutableState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
@@ -286,16 +291,11 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
             val listState = rememberLazyListState()
             val last = messages.lastOrNull()
             // Suit la réponse seulement si l'on est en bas : remonter pour relire n'est plus interrompu.
-            var follow by remember(conv?.id) { mutableStateOf(true) }
-            LaunchedEffect(listState) {
-                snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
-                    .collect { (scrolling, canForward) -> if (scrolling) follow = !canForward }
-            }
-            LaunchedEffect(messages.size) { if (last?.role == Role.USER) follow = true }
-            LaunchedEffect(messages.size, last?.content?.length, last?.reasoning?.length, last?.tools?.size, follow) {
-                // +1 : la puce de l'agent occupe le premier élément de la liste.
-                if (follow && messages.isNotEmpty()) listState.scrollToItem(messages.size, Int.MAX_VALUE / 2)
-            }
+            val (followState, userScroll) = rememberFollowBottom(
+                listState, conv?.id, itemIndex = messages.size, lastIsUser = last?.role == Role.USER, itemCount = messages.size,
+                progress = listOf(last?.content?.length, last?.reasoning?.length, last?.tools?.size),
+            )
+            var follow by followState
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (messages.isEmpty()) {
                     Welcome(
@@ -307,7 +307,7 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                     state = listState,
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().nestedScroll(userScroll),
                 ) {
                     if (messages.isNotEmpty()) item(key = "agent-chip") { AgentChip(profile?.name ?: "Hermes") }
                     items(messages, key = { it.id }) { m ->
@@ -1359,3 +1359,35 @@ fun PortalButton(label: String, primary: Boolean, enabled: Boolean = true, onCli
 }
 
 private fun ChatViewModel.Busy.has(c: Conversation) = c.id in sessions || (c.serverSessionId != null && c.serverSessionId in sessions)
+
+/**
+ * Suit le bas de la liste pendant qu'une réponse s'écrit, sauf si l'utilisateur remonte : le moindre
+ * glissement vers le haut coupe le suivi avant tout défilement automatique (qui sinon annulait le
+ * geste et ramenait en bas). Revenir tout en bas à la main, ou envoyer un message, le relance.
+ * [itemIndex] = index du dernier élément ; [progress] change à chaque rafraîchissement de la réponse.
+ */
+@Composable
+internal fun rememberFollowBottom(
+    listState: LazyListState, key: Any?, itemIndex: Int, lastIsUser: Boolean, itemCount: Int, progress: Any?,
+): Pair<MutableState<Boolean>, NestedScrollConnection> {
+    val followState = remember(key) { mutableStateOf(true) }
+    val connection = remember(followState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) followState.value = false
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(listState, followState) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+            .collect { (scrolling, canForward) ->
+                if (!scrolling && !canForward && !followState.value && listState.layoutInfo.totalItemsCount > 0) followState.value = true
+            }
+    }
+    LaunchedEffect(itemCount) { if (lastIsUser) followState.value = true }
+    LaunchedEffect(itemCount, progress, followState.value) {
+        if (followState.value && itemCount > 0 && !listState.isScrollInProgress) listState.scrollToItem(itemIndex, Int.MAX_VALUE / 2)
+    }
+    return followState to connection
+}
