@@ -89,13 +89,16 @@ private fun parseInline(text: String, out: MutableList<Block>) {
     for (h in hits.sortedWith(compareBy<Hit> { it.range.first }.thenByDescending { it.range.last })) {
         if (h.range.first < pos) continue
         val before = text.substring(pos, h.range.first)
-        if (before.isNotBlank()) out += Block.Text(before.trim('\n'))
+        if (meaningful(before)) out += Block.Text(before.trim('\n'))
         out += h.block
         pos = h.range.last + 1
     }
     val rest = text.substring(pos)
-    if (rest.isNotBlank()) out += Block.Text(rest.trim('\n'))
+    if (meaningful(rest)) out += Block.Text(rest.trim('\n'))
 }
+
+/** Ignore les restes de ponctuation (« . », « ) : ») laissés autour d'un fichier extrait. */
+private fun meaningful(s: String) = s.any { it.isLetterOrDigit() }
 
 /** Markdown minimal : titres, gras, italique, code en ligne, puces. */
 fun markdownToAnnotated(text: String, codeBg: androidx.compose.ui.graphics.Color): AnnotatedString = buildAnnotatedString {

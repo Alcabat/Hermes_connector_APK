@@ -11,6 +11,14 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -123,7 +131,7 @@ import kotlinx.coroutines.launch
 import java.util.Calendar
 
 /** Pastille d'état de la connexion (couleur + libellé). */
-private data class Status(val color: Color, val label: String, val busy: Boolean = false)
+internal data class Status(val color: Color, val label: String, val busy: Boolean = false)
 
 @Composable
 private fun connectionStatus(
@@ -187,18 +195,24 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = colors.sidebar,
+                drawerContentColor = MaterialTheme.colorScheme.onSurface,
                 drawerShape = RoundedCornerShape(topEnd = 15.dp, bottomEnd = 15.dp),
-                modifier = Modifier.width(310.dp),
+                modifier = Modifier.width(330.dp),
             ) {
                 Sidebar(
                     profile = profile, profiles = profiles, conversations = conversations, currentId = conv?.id,
-                    isWeb = isWeb, status = status,
+                    isWeb = isWeb, status = status, streaming = streaming,
                     onNew = { vm.newConversation(); scope.launch { drawer.close() } },
                     onRefresh = { vm.refreshConversations() },
                     onOpen = { vm.openConversation(it); scope.launch { drawer.close() } },
                     onRename = { renaming = it },
                     onDelete = { vm.deleteConversation(it) },
                     onSelectProfile = { vm.selectProfile(it) },
+                    onAddAgent = { t ->
+                        vm.navigate(Screen.EditProfile(Profile(name = "", serverType = t.serverType, baseUrl = t.baseUrl, connectionMode = t.connectionMode, wireGuardConfig = t.wireGuardConfig), true))
+                        scope.launch { drawer.close() }
+                    },
+                    onEditAgent = { vm.navigate(Screen.EditProfile(it, false)); scope.launch { drawer.close() } },
                     onManageProfiles = { vm.navigate(Screen.Profiles); scope.launch { drawer.close() } },
                 )
             }
@@ -237,6 +251,7 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
+                    if (messages.isNotEmpty()) item(key = "agent-chip") { AgentChip(profile?.name ?: "Hermes") }
                     items(messages, key = { it.id }) { m ->
                         val live = streaming && m == messages.last()
                         if (m.role == Role.USER) UserMessage(m, actions)
@@ -253,7 +268,8 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
             }
             Composer(
                 input = input, onInput = { input = it },
-                placeholder = "Message à ${profile?.name ?: "Hermes"}…",
+                placeholder = "Demandez à ${profile?.name ?: "Hermes"}…",
+                chip = profile?.takeIf { it.serverType == ServerType.OPENAI && it.model.isNotBlank() && it.model != "hermes-agent" }?.model,
                 pending = pending, streaming = streaming,
                 canSend = profile != null && (input.isNotBlank() || pending.isNotEmpty()),
                 onAttach = { picker.launch(arrayOf("*/*")) },
@@ -360,176 +376,223 @@ private fun StatusDot(color: Color, size: Dp = 7.dp, pulse: Boolean = false) {
     Box(Modifier.size(size).alpha(a).clip(CircleShape).background(color))
 }
 
-// ---------------------------------------------------------------- Barre latérale
+// ---------------------------------------------------------------- Barre latérale (colonne « Chats »)
 
-private fun dayGroup(ts: Long): String {
-    val now = Calendar.getInstance()
-    val d = Calendar.getInstance().apply { timeInMillis = ts }
-    fun startOfDay(c: Calendar) = (c.clone() as Calendar).apply {
-        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-    }.timeInMillis
-    val days = ((startOfDay(now) - startOfDay(d)) / 86_400_000L).toInt()
+/** Temps relatif court, comme la liste des sessions de Hermes Desktop (« 2 j »). */
+private fun ago(ts: Long): String {
+    val s = (System.currentTimeMillis() - ts) / 1000
     return when {
-        days <= 0 -> "Aujourd'hui"
-        days == 1 -> "Hier"
-        days < 7 -> "7 derniers jours"
-        days < 30 -> "30 derniers jours"
-        else -> "Plus ancien"
+        s < 60 -> "maint."
+        s < 3600 -> "${s / 60} min"
+        s < 86_400 -> "${s / 3600} h"
+        s < 30 * 86_400 -> "${s / 86_400} j"
+        else -> "${s / (30 * 86_400)} mois"
     }
+}
+
+/** Clé de regroupement des agents : l'hôte:port du serveur (« 192.168.1.50:9119 »). */
+private fun serverKey(p: Profile): String {
+    val raw = p.baseUrl.trim().let { if ("://" in it) it else "http://$it" }
+    val u = runCatching { java.net.URI(raw) }.getOrNull()
+    val host = u?.host ?: return p.baseUrl.ifBlank { "Sans adresse" }
+    return if (u.port > 0) "$host:${u.port}" else host
 }
 
 @Composable
-private fun Sidebar(
+internal fun Sidebar(
     profile: Profile?, profiles: List<Profile>, conversations: List<Conversation>, currentId: String?,
-    isWeb: Boolean, status: Status,
+    isWeb: Boolean, status: Status, streaming: Boolean,
     onNew: () -> Unit, onRefresh: () -> Unit, onOpen: (Conversation) -> Unit,
     onRename: (Conversation) -> Unit, onDelete: (Conversation) -> Unit,
-    onSelectProfile: (String) -> Unit, onManageProfiles: () -> Unit,
+    onSelectProfile: (String) -> Unit, onAddAgent: (Profile) -> Unit,
+    onEditAgent: (Profile) -> Unit, onManageProfiles: () -> Unit,
 ) {
     val colors = Hermes.colors
     var query by rememberSaveable { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 14.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("☤", color = colors.brandInk, fontSize = 22.sp)
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var shown by rememberSaveable(profile?.id) { mutableStateOf(20) }
+    val groups = profiles.groupBy { serverKey(it) }
+    val activeKey = profile?.let { serverKey(it) }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(24.dp).clip(RoundedCornerShape(5.dp)).background(colors.brand), contentAlignment = Alignment.Center) {
+                Text("☤", color = Color.White, fontSize = 15.sp)
+            }
             Spacer(Modifier.width(8.dp))
-            Text(
-                "HERMES AGENT", fontFamily = Oswald, fontWeight = FontWeight.Medium, fontSize = 18.sp,
-                letterSpacing = 0.06.em, modifier = Modifier.weight(1f),
-            )
-            if (isWeb) IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Actualiser", tint = colors.textTertiary) }
+            Text("Hermes Agent", fontFamily = Oswald, fontWeight = FontWeight.Medium, fontSize = 19.sp, modifier = Modifier.weight(1f))
+            IconButton(onClick = onManageProfiles) { Icon(Icons.Default.Settings, "Gérer les agents", tint = colors.textTertiary) }
         }
-        // Bouton « Nouveau chat » plein, couleur marque.
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.brand).clickable(onClick = onNew)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.Add, null, tint = Color.White, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Nouveau chat", color = Color.White, style = MaterialTheme.typography.labelLarge)
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(colors.fill)
-                .border(0.5.dp, colors.border, RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.Search, null, tint = colors.textTertiary, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(8.dp))
-            Box(Modifier.weight(1f)) {
-                if (query.isEmpty()) Text("Rechercher", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
-                BasicTextField(
-                    query, { query = it }, singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(colors.brandInk), modifier = Modifier.fillMaxWidth(),
-                )
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Chats", fontFamily = Oswald, fontWeight = FontWeight.Medium, fontSize = 32.sp, modifier = Modifier.weight(1f))
+            if (isWeb) IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Actualiser", tint = colors.textSecondary) }
+            IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                Icon(Icons.Default.Search, "Rechercher", tint = if (searching) colors.brandInk else colors.textSecondary)
             }
         }
-        val filtered = conversations.filter { query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) }.sortedByDescending { it.updatedAt }
-        LazyColumn(Modifier.weight(1f).padding(top = 8.dp)) {
-            if (filtered.isEmpty()) {
-                item {
-                    Text(
-                        if (query.isBlank()) "Aucune conversation" else "Aucun résultat",
-                        style = MaterialTheme.typography.bodySmall, color = colors.textTertiary,
-                        modifier = Modifier.padding(8.dp),
+        // « New chat » : carte sombre bordée, l'agent actif à droite.
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).clip(RoundedCornerShape(8.dp)).background(colors.fill)
+                .border(0.5.dp, colors.border, RoundedCornerShape(8.dp)).clickable(onClick = onNew)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.EditNote, null, tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Nouveau chat", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            profile?.let { Avatar(it.name, 24.dp) }
+        }
+        if (searching) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp).clip(RoundedCornerShape(6.dp))
+                    .border(0.5.dp, colors.brandInk.copy(alpha = 0.6f), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    if (query.isEmpty()) Text("Rechercher une conversation", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
+                    BasicTextField(
+                        query, { query = it }, singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(colors.brandInk), modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
-            var lastGroup: String? = null
-            filtered.forEach { c ->
-                val g = dayGroup(c.updatedAt)
-                if (g != lastGroup) {
-                    lastGroup = g
-                    item(key = "g-$g") {
-                        Text(
-                            g.uppercase(), style = MaterialTheme.typography.labelSmall, letterSpacing = 0.08.em,
-                            color = colors.textTertiary, modifier = Modifier.padding(start = 8.dp, top = 14.dp, bottom = 4.dp),
-                        )
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Agents", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary, modifier = Modifier.weight(1f))
+            Box(Modifier.size(20.dp).clip(CircleShape).background(colors.brandSelected), contentAlignment = Alignment.Center) {
+                Text("${profiles.size}", style = MaterialTheme.typography.labelSmall, color = colors.brandInk)
+            }
+        }
+        val filtered = conversations.filter { query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) }
+            .sortedByDescending { it.updatedAt }
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+            groups.forEach { (key, agents) ->
+                val isActive = key == activeKey
+                item(key = "srv-$key") {
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 6.dp)
+                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(colors.fill)
+                            .padding(start = 12.dp, end = 4.dp, top = 4.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            StatusDot(if (isActive) status.color else colors.textTertiary, pulse = isActive && status.busy)
+                            Spacer(Modifier.width(8.dp))
+                            Text(key, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            if (isActive) Text(shortStatus(status), style = MaterialTheme.typography.labelMedium, color = status.color)
+                            IconButton(onClick = { onAddAgent(agents.first()) }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Add, "Ajouter un agent sur ce serveur", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                 }
-                item(key = c.id) {
-                    SessionRow(c, c.id == currentId, onOpen = { onOpen(c) }, onRename = { onRename(c) }, onDelete = { onDelete(c) })
+                agents.forEachIndexed { i, a ->
+                    val active = a.id == profile?.id
+                    item(key = "agent-${a.id}") {
+                        Box(Modifier.fillMaxWidth().background(colors.fill).padding(horizontal = 8.dp, vertical = 4.dp)) {
+                            AgentCard(a, active, working = active && streaming, onClick = { onSelectProfile(a.id) }, onEdit = { onEditAgent(a) })
+                        }
+                    }
+                    if (active) {
+                        if (filtered.isEmpty()) {
+                            item(key = "empty-${a.id}") {
+                                Text(
+                                    if (query.isBlank()) "Aucune conversation" else "Aucun résultat",
+                                    style = MaterialTheme.typography.bodySmall, color = colors.textTertiary,
+                                    modifier = Modifier.fillMaxWidth().background(colors.fill).padding(horizontal = 22.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+                        items(filtered.take(shown), key = { "c-" + it.id }) { c ->
+                            Box(Modifier.fillMaxWidth().background(colors.fill).padding(horizontal = 8.dp)) {
+                                SessionRow(c, c.id == currentId, onOpen = { onOpen(c) }, onRename = { onRename(c) }, onDelete = { onDelete(c) })
+                            }
+                        }
+                        if (filtered.size > shown) {
+                            item(key = "more-${a.id}") {
+                                Text(
+                                    "Voir plus", style = MaterialTheme.typography.labelMedium, color = colors.textTertiary,
+                                    modifier = Modifier.fillMaxWidth().background(colors.fill).clickable { shown += 20 }
+                                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (i == agents.lastIndex) {
+                        item(key = "end-$key") {
+                            Spacer(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)).background(colors.fill))
+                        }
+                    }
                 }
             }
         }
-        HorizontalDivider(color = colors.border, thickness = 0.5.dp)
-        ProfileSwitcher(profile, profiles, status, onSelectProfile, onManageProfiles)
+        Spacer(Modifier.navigationBarsPadding())
     }
 }
 
+private fun shortStatus(s: Status) = s.label.substringBefore(" ·")
+
+@Composable
+private fun AgentCard(p: Profile, active: Boolean, working: Boolean, onClick: () -> Unit, onEdit: () -> Unit) {
+    val colors = Hermes.colors
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape)
+            .background(if (active) colors.brand.copy(alpha = 0.78f) else colors.card)
+            .border(1.dp, if (active) colors.brandInk.copy(alpha = 0.7f) else colors.brandInk.copy(alpha = 0.28f), shape)
+            .clickable(onClick = onClick).padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Avatar(p.name, 38.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(p.name, style = MaterialTheme.typography.titleSmall, color = if (active) Color.White else MaterialTheme.colorScheme.onSurface, maxLines = 1)
+            if (working) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                    Text("1 en cours", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.85f))
+                }
+            } else {
+                Text(
+                    listOfNotNull(p.username.takeIf { it.isNotBlank() }, modeLabel(p)).joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (active) Color.White.copy(alpha = 0.8f) else colors.textTertiary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        IconButton(onClick = onEdit) {
+            Icon(Icons.Default.MoreHoriz, "Modifier l'agent", tint = if (active) Color.White.copy(alpha = 0.85f) else colors.textTertiary, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionRow(c: Conversation, selected: Boolean, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     val colors = Hermes.colors
     var menu by remember { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
-            .background(if (selected) colors.brandSelected.copy(alpha = 0.18f) else Color.Transparent)
-            .clickable(onClick = onOpen).padding(start = 10.dp, top = 2.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            c.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            color = if (selected) MaterialTheme.colorScheme.onSurface else colors.textSecondary,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-        )
-        Box {
-            IconButton(onClick = { menu = true }, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.MoreHoriz, "Options", tint = colors.textTertiary, modifier = Modifier.size(18.dp))
-            }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = colors.card) {
-                DropdownMenuItem(text = { Text("Renommer") }, onClick = { menu = false; onRename() })
-                DropdownMenuItem(text = { Text("Supprimer", color = colors.danger) }, onClick = { menu = false; onDelete() })
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProfileSwitcher(
-    profile: Profile?, profiles: List<Profile>, status: Status,
-    onSelect: (String) -> Unit, onManage: () -> Unit,
-) {
-    val colors = Hermes.colors
-    var open by remember { mutableStateOf(false) }
-    Box(Modifier.padding(vertical = 10.dp).navigationBarsPadding()) {
+    Box {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = true }.padding(8.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                .background(if (selected) colors.fill else Color.Transparent)
+                .combinedClickable(onClick = onOpen, onLongClick = { menu = true })
+                .padding(start = 26.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Avatar(profile?.name ?: "?")
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(profile?.name ?: "Aucun profil", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusDot(status.color, 6.dp, status.busy)
-                    Spacer(Modifier.width(5.dp))
-                    Text(status.label, style = MaterialTheme.typography.labelSmall, color = colors.textTertiary, maxLines = 1)
-                }
-            }
-            Icon(Icons.Default.ExpandLess, null, tint = colors.textTertiary)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = colors.card) {
-            profiles.forEach { p ->
-                DropdownMenuItem(
-                    leadingIcon = { Avatar(p.name, 24.dp) },
-                    text = {
-                        Column {
-                            Text(p.name, fontWeight = if (p.id == profile?.id) FontWeight.SemiBold else FontWeight.Normal)
-                            Text(modeLabel(p), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
-                        }
-                    },
-                    trailingIcon = { if (p.id == profile?.id) StatusDot(colors.brandInk) },
-                    onClick = { open = false; onSelect(p.id) },
-                )
-            }
-            HorizontalDivider(color = colors.border)
-            DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Default.Settings, null) },
-                text = { Text("Gérer les profils") },
-                onClick = { open = false; onManage() },
+            Text(
+                c.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (selected) MaterialTheme.colorScheme.onSurface else colors.textSecondary,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                modifier = Modifier.weight(1f),
             )
+            Spacer(Modifier.width(8.dp))
+            Text(ago(c.updatedAt), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = colors.card) {
+            DropdownMenuItem(text = { Text("Renommer") }, onClick = { menu = false; onRename() })
+            DropdownMenuItem(text = { Text("Supprimer", color = colors.danger) }, onClick = { menu = false; onDelete() })
         }
     }
 }
@@ -541,16 +604,26 @@ fun modeLabel(p: Profile): String =
         ConnectionMode.TAILSCALE -> "Tailscale"
     }
 
+/** Avatar rond en dégradé, déterministe d'après le nom (évoque les illustrations des agents Hermes). */
 @Composable
 fun Avatar(name: String, size: Dp = 32.dp) {
-    val colors = Hermes.colors
+    val palettes = listOf(
+        listOf(Color(0xFF0000F2), Color(0xFF8585FF), Color(0xFFF2F2F2)),
+        listOf(Color(0xFF00B86B), Color(0xFF3FD68A), Color(0xFFE8FFF2)),
+        listOf(Color(0xFFAA1515), Color(0xFFF0949E), Color(0xFFF2F2F2)),
+        listOf(Color(0xFF00A3C4), Color(0xFF6BE3F2), Color(0xFFF2FFFF)),
+        listOf(Color(0xFF6A2BD9), Color(0xFFB794FF), Color(0xFFF7F2FF)),
+        listOf(Color(0xFFD97A00), Color(0xFFFFC46B), Color(0xFFFFF8EC)),
+    )
+    val pal = palettes[(name.trim().lowercase().hashCode() and 0x7fffffff) % palettes.size]
     Box(
-        Modifier.size(size).clip(RoundedCornerShape(size / 4)).background(colors.brand),
+        Modifier.size(size).clip(CircleShape).background(Brush.linearGradient(pal)),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            name.trim().take(1).uppercase().ifEmpty { "?" }, color = Color.White,
-            fontFamily = Oswald, fontWeight = FontWeight.Medium, fontSize = (size.value * 0.5f).sp,
+            name.trim().take(1).uppercase().ifEmpty { "?" }, color = Color.White.copy(alpha = 0.95f),
+            fontFamily = Oswald, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.44f).sp,
+            style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color(0x66000000), blurRadius = 4f)),
         )
     }
 }
@@ -608,18 +681,37 @@ private fun Welcome(profile: Profile?, status: Status, web: WebState?, onSuggest
 
 // ---------------------------------------------------------------- Messages
 
+private val timeFmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.FRANCE)
+private fun clock(ts: Long) = timeFmt.format(java.util.Date(ts))
+
+/** Puce de l'agent en tête de conversation (« Hermes » dans la capture desktop). */
 @Composable
-private fun UserMessage(m: ChatMessage, actions: FileActions) {
+internal fun AgentChip(name: String) {
+    val colors = Hermes.colors
+    Row(
+        Modifier.clip(RoundedCornerShape(8.dp)).background(colors.fill).border(0.5.dp, colors.border, RoundedCornerShape(8.dp))
+            .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Avatar(name, 24.dp)
+        Spacer(Modifier.width(8.dp))
+        Text(name, style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+@Composable
+internal fun UserMessage(m: ChatMessage, actions: FileActions) {
     val colors = Hermes.colors
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        Text(clock(m.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+        Spacer(Modifier.height(6.dp))
         m.attachments.forEach {
             AttachmentPreview(it, actions)
             Spacer(Modifier.height(6.dp))
         }
         if (m.content.isNotEmpty()) {
             Box(
-                Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(12.dp)).background(colors.userBubble)
-                    .border(0.5.dp, colors.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                Modifier.widthIn(max = 330.dp).clip(RoundedCornerShape(8.dp)).background(colors.userBubble)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 SelectionContainer { Text(m.content, style = MaterialTheme.typography.bodyMedium) }
@@ -629,12 +721,12 @@ private fun UserMessage(m: ChatMessage, actions: FileActions) {
 }
 
 @Composable
-private fun AssistantMessage(m: ChatMessage, showReasoning: Boolean, live: Boolean, actions: FileActions) {
+internal fun AssistantMessage(m: ChatMessage, showReasoning: Boolean, live: Boolean, actions: FileActions) {
     val colors = Hermes.colors
     val clipboard = LocalClipboardManager.current
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (m.reasoning.isNotBlank()) ReasoningDisclosure(m.reasoning, initiallyOpen = showReasoning, live = live && m.content.isEmpty())
-        if (m.tools.isNotEmpty()) ToolFold(m.tools, live)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (m.reasoning.isNotBlank()) ReasoningRow(m.reasoning, initiallyOpen = showReasoning, live = live && m.content.isEmpty())
+        if (m.tools.isNotEmpty()) ToolTimeline(m.tools, live)
         m.attachments.forEach { AttachmentPreview(it, actions) }
         when {
             m.error -> Row(
@@ -644,10 +736,14 @@ private fun AssistantMessage(m: ChatMessage, showReasoning: Boolean, live: Boole
             m.content.isEmpty() && live -> if (m.tools.isEmpty()) TypingDots()
             else -> AssistantContent(m.content, actions)
         }
-        if (!live && m.content.isNotEmpty() && !m.error) {
+        if (!live) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { clipboard.setText(AnnotatedString(m.content)) }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.ContentCopy, "Copier", Modifier.size(15.dp), tint = colors.textTertiary)
+                Text(clock(m.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                if (m.content.isNotEmpty() && !m.error) {
+                    Spacer(Modifier.width(4.dp))
+                    IconButton(onClick = { clipboard.setText(AnnotatedString(m.content)) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.ContentCopy, "Copier", Modifier.size(14.dp), tint = colors.textTertiary)
+                    }
                 }
             }
         }
@@ -668,24 +764,28 @@ private fun TypingDots() {
     }
 }
 
-/** Trait vertical à gauche, comme le « rail » des étapes dans Hermes Desktop. */
+/** Trait vertical à gauche (texte déplié). */
 private fun Modifier.rail(color: Color) = drawBehind {
     drawLine(color, Offset(1.dp.toPx(), 0f), Offset(1.dp.toPx(), size.height), strokeWidth = 1.dp.toPx())
 }
 
+/** « Réflexion › première ligne », dépliable — équivalent du « Thought for 7s » desktop. */
 @Composable
-private fun ReasoningDisclosure(text: String, initiallyOpen: Boolean, live: Boolean) {
+private fun ReasoningRow(text: String, initiallyOpen: Boolean, live: Boolean) {
     val colors = Hermes.colors
     var open by rememberSaveable { mutableStateOf(initiallyOpen) }
+    val headline = text.trim().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim('*', '#', ' ')
     Column {
-        Row(
-            Modifier.clip(RoundedCornerShape(4.dp)).clickable { open = !open }.padding(vertical = 4.dp, horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Psychology, null, tint = colors.textTertiary, modifier = Modifier.size(15.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (live) "Réflexion…" else "Réflexion", style = MaterialTheme.typography.labelMedium, color = colors.textTertiary)
-            Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = colors.textTertiary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (live) "Réflexion…" else "Réflexion", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+            if (!open && headline.isNotEmpty()) {
+                Text(
+                    "  ›  $headline", style = MaterialTheme.typography.labelMedium, color = colors.textTertiary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+            } else Spacer(Modifier.weight(1f))
         }
         AnimatedVisibility(open) {
             Text(
@@ -703,66 +803,69 @@ private fun duration(ms: Long?): String = when {
     else -> "${ms / 60_000} min ${(ms % 60_000) / 1000} s"
 }
 
-/** Étapes d'outils repliées en une ligne (« 3 outils · 12 s »), dépliables. */
+private fun toolIcon(name: String) = name.lowercase().let { n ->
+    when {
+        "terminal" in n || "shell" in n || "exec" in n || "bash" in n || "command" in n || "process" in n -> Icons.Default.Terminal
+        "read" in n || "file" in n || "cat" in n || "view" in n -> Icons.Default.Description
+        "write" in n || "patch" in n || "edit" in n -> Icons.Default.EditNote
+        "search" in n || "web" in n || "browse" in n || "fetch" in n -> Icons.Default.Search
+        else -> Icons.Default.Build
+    }
+}
+
+/**
+ * Étapes d'outils à plat, une ligne chacune (« Ran podman inspect … 5.2s ») comme dans Hermes Desktop.
+ * Au-delà de 6 étapes, les plus anciennes sont repliées.
+ */
 @Composable
-private fun ToolFold(tools: List<ToolStep>, live: Boolean) {
+private fun ToolTimeline(tools: List<ToolStep>, live: Boolean) {
     val colors = Hermes.colors
-    val running = tools.lastOrNull { it.state == ToolState.RUNNING }
-    var open by rememberSaveable { mutableStateOf(false) }
-    val total = tools.mapNotNull { it.durationMs }.sum()
-    val errors = tools.count { it.state == ToolState.ERROR }
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.fill)
-            .border(0.5.dp, colors.border.copy(alpha = 0.7f), RoundedCornerShape(8.dp)),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (running != null && live) CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.5.dp, color = colors.brandInk)
-            else Icon(Icons.Default.Build, null, tint = colors.textTertiary, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (running != null && live) running.name + (running.detail.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
-                else "${tools.size} outil${if (tools.size > 1) "s" else ""}" + (if (total > 0) " · ${duration(total)}" else "") +
-                    (if (errors > 0) " · $errors en erreur" else ""),
-                style = MaterialTheme.typography.labelMedium, color = colors.textSecondary,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-            )
-            Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = colors.textTertiary, modifier = Modifier.size(18.dp))
-        }
-        AnimatedVisibility(open) {
-            Column(Modifier.padding(start = 18.dp, end = 12.dp, bottom = 10.dp).rail(colors.dash)) {
-                tools.forEach { t -> ToolRow(t, live) }
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val hidden = if (showAll) 0 else (tools.size - 6).coerceAtLeast(0)
+    Column(Modifier.fillMaxWidth()) {
+        if (hidden > 0) {
+            Row(Modifier.fillMaxWidth().clickable { showAll = true }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.ExpandMore, null, tint = colors.textTertiary, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("$hidden étape${if (hidden > 1) "s" else ""} précédente${if (hidden > 1) "s" else ""}", style = MaterialTheme.typography.labelMedium, color = colors.textTertiary)
             }
         }
+        tools.drop(hidden).forEach { ToolRow(it, live) }
     }
 }
 
 @Composable
 private fun ToolRow(t: ToolStep, live: Boolean) {
     val colors = Hermes.colors
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 6.dp), verticalAlignment = Alignment.Top) {
-        Box(Modifier.padding(top = 5.dp)) {
-            when {
-                t.state == ToolState.RUNNING && live -> StatusDot(colors.brandInk, 7.dp, pulse = true)
-                t.state == ToolState.ERROR -> StatusDot(colors.danger)
-                else -> StatusDot(colors.success.copy(alpha = 0.7f))
-            }
+    var open by remember { mutableStateOf(false) }
+    val running = t.state == ToolState.RUNNING && live
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable { open = !open }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(Modifier.padding(top = 2.dp).size(15.dp), contentAlignment = Alignment.Center) {
+            if (running) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = colors.brandInk)
+            else Icon(toolIcon(t.name), null, tint = if (t.state == ToolState.ERROR) colors.danger else colors.textTertiary, modifier = Modifier.size(15.dp))
         }
         Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text(t.name, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (t.detail.isNotBlank()) {
-                Text(t.detail, style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = if (running) MaterialTheme.colorScheme.onSurface else colors.textSecondary)) { append(t.name) }
+                if (t.detail.isNotBlank()) withStyle(SpanStyle(color = colors.textTertiary)) { append("  " + t.detail) }
+                if (t.state == ToolState.ERROR) withStyle(SpanStyle(color = colors.danger)) { append("  échec") }
+            },
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp),
+            maxLines = if (open) 12 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        t.durationMs?.let {
+            Spacer(Modifier.width(8.dp))
+            Text(duration(it), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary, modifier = Modifier.padding(top = 2.dp))
         }
-        t.durationMs?.let { Text(duration(it), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary) }
     }
 }
 
 @Composable
-private fun WorkingRow(text: String) {
+internal fun WorkingRow(text: String) {
     val colors = Hermes.colors
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 6.dp),
@@ -785,7 +888,7 @@ private fun AttachmentPreview(a: Attachment, actions: FileActions) {
             Files.decodeDataUrl(a.payload)?.second?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
         }
         if (bmp != null) {
-            Image(bmp, a.name, contentScale = ContentScale.Crop, modifier = Modifier.size(180.dp).clip(RoundedCornerShape(12.dp)))
+            Image(bmp, a.name, contentScale = ContentScale.Crop, modifier = Modifier.size(180.dp).clip(RoundedCornerShape(8.dp)))
             return
         }
     }
@@ -808,17 +911,26 @@ private fun AttachmentPreview(a: Attachment, actions: FileActions) {
 
 // ---------------------------------------------------------------- Compositeur
 
+/** Liseré dégradé sous le compositeur (bleu → violet → rouge), repris de Hermes Desktop. */
+private val composerGlow = Brush.horizontalGradient(
+    listOf(Color(0xFF0000F2), Color(0xFF5B3DF5), Color(0xFFB0306A), Color(0xFFAA1515), Color(0x00AA1515)),
+)
+
 @Composable
-private fun Composer(
-    input: String, onInput: (String) -> Unit, placeholder: String,
+internal fun Composer(
+    input: String, onInput: (String) -> Unit, placeholder: String, chip: String?,
     pending: List<Attachment>, streaming: Boolean, canSend: Boolean,
     onAttach: () -> Unit, onRemove: (Attachment) -> Unit, onSend: () -> Unit, onStop: () -> Unit,
 ) {
     val colors = Hermes.colors
+    val shape = RoundedCornerShape(12.dp)
     Column(
-        Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp)
-            .clip(RoundedCornerShape(12.dp)).background(colors.composer)
-            .border(0.5.dp, colors.border, RoundedCornerShape(12.dp)),
+        Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)
+            .clip(shape).background(colors.composer).border(0.5.dp, colors.border, shape)
+            .drawBehind {
+                val h = 2.dp.toPx()
+                drawRect(composerGlow, topLeft = Offset(0f, size.height - h), size = androidx.compose.ui.geometry.Size(size.width, h))
+            },
     ) {
         if (pending.isNotEmpty()) {
             LazyRow(
@@ -843,30 +955,29 @@ private fun Composer(
                     }
                 }
             }
+            HorizontalDivider(color = colors.border.copy(alpha = 0.5f), thickness = 0.5.dp, modifier = Modifier.padding(top = 8.dp))
         }
-        Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)) {
-            if (input.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.textTertiary)
-            BasicTextField(
-                value = input, onValueChange = onInput, maxLines = 8,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(colors.brandInk),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
-            )
-        }
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
-                    .clickable(onClick = onAttach),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Default.Add, "Joindre un fichier", tint = colors.textSecondary, modifier = Modifier.size(19.dp)) }
-            Spacer(Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onAttach) { Icon(Icons.Default.Add, "Joindre un fichier", tint = colors.textSecondary) }
+            Box(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                if (input.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicTextField(
+                    value = input, onValueChange = onInput, maxLines = 8,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(colors.brandInk),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                )
+            }
+            if (chip != null && input.isEmpty()) {
+                Text(chip, style = MaterialTheme.typography.labelLarge, color = colors.textSecondary, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp))
+            }
             val enabled = streaming || canSend
             Box(
-                Modifier.size(36.dp).clip(CircleShape).background(colors.ctaFill.copy(alpha = if (enabled) colors.ctaFill.alpha else 0.25f))
+                Modifier.size(38.dp).clip(CircleShape).background(colors.ctaFill.copy(alpha = if (enabled) colors.ctaFill.alpha else 0.25f))
                     .clickable(enabled = enabled) { if (streaming) onStop() else onSend() },
                 contentAlignment = Alignment.Center,
             ) {
-                if (streaming) Icon(Icons.Default.Stop, "Arrêter", tint = colors.ctaInk, modifier = Modifier.size(18.dp))
+                if (streaming) Box(Modifier.size(12.dp).clip(RoundedCornerShape(2.dp)).background(colors.ctaInk))
                 else Icon(Icons.Default.ArrowUpward, "Envoyer", tint = colors.ctaInk, modifier = Modifier.size(19.dp))
             }
         }

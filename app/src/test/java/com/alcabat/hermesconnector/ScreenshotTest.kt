@@ -1,0 +1,123 @@
+package com.alcabat.hermesconnector
+
+import android.app.Application
+import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.dp
+import com.alcabat.hermesconnector.data.ChatMessage
+import com.alcabat.hermesconnector.data.ConnectionMode
+import com.alcabat.hermesconnector.data.Conversation
+import com.alcabat.hermesconnector.data.Profile
+import com.alcabat.hermesconnector.data.Role
+import com.alcabat.hermesconnector.data.ToolState
+import com.alcabat.hermesconnector.data.ToolStep
+import com.alcabat.hermesconnector.ui.AgentChip
+import com.alcabat.hermesconnector.ui.AssistantMessage
+import com.alcabat.hermesconnector.ui.Composer
+import com.alcabat.hermesconnector.ui.FileActions
+import com.alcabat.hermesconnector.ui.Hermes
+import com.alcabat.hermesconnector.ui.HermesTheme
+import com.alcabat.hermesconnector.ui.Sidebar
+import com.alcabat.hermesconnector.ui.Status
+import com.alcabat.hermesconnector.ui.UserMessage
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/** Captures de contrôle du design (données fictives). Lancer avec SCREENSHOTS=1. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], application = Application::class, qualifiers = "w400dp-h860dp-night-xxhdpi")
+class ScreenshotTest {
+    @get:Rule val rule = createComposeRule()
+
+    private val noop = FileActions(save = { _, _, _ -> }, share = { _, _, _ -> }, open = { _, _, _ -> })
+    private val now = System.currentTimeMillis()
+    private val agents = listOf("alice", "Hermes", "maison", "bob").map {
+        Profile(name = it, baseUrl = "https://192.168.1.50:9119", username = it.lowercase(), connectionMode = ConnectionMode.TAILSCALE)
+    } + Profile(name = "Bureau", baseUrl = "https://bureau.tail1234.ts.net")
+
+    private fun save(name: String) {
+        val bmp = rule.onRoot().captureToImage().asAndroidBitmap()
+        val out = File("build/screenshots").apply { mkdirs() }
+        File(out, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    fun sidebarAndChat() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        val convs = listOf("Salut hermes", "Réparer le conteneur de bob", "Liste de courses", "Facture EDF").mapIndexed { i, t ->
+            Conversation(profileId = agents[1].id, title = t, updatedAt = now - i * 86_400_000L * (i + 1))
+        }
+        rule.setContent {
+            HermesTheme {
+                val c = Hermes.colors
+                Row(Modifier.fillMaxSize().background(c.canvas)) {
+                    Box(Modifier.width(330.dp).background(c.sidebar)) {
+                        Sidebar(
+                            profile = agents[1], profiles = agents, conversations = convs, currentId = convs[1].id,
+                            isWeb = true, status = Status(c.success, "Connecté · Tailscale"), streaming = true,
+                            onNew = {}, onRefresh = {}, onOpen = {}, onRename = {}, onDelete = {},
+                            onSelectProfile = {}, onAddAgent = {}, onEditAgent = {}, onManageProfiles = {},
+                        )
+                    }
+                }
+            }
+        }
+        save("sidebar")
+    }
+
+    @Test
+    fun conversation() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        val user = ChatMessage(role = Role.USER, content = "Tu peux mettre à jour et réparer le conteneur ? Confirme-moi d'abord sur quel PC tu travailles.", timestamp = now - 60_000)
+        val tools = listOf(
+            ToolStep("1", "read_file", "actions.py L160-219", ToolState.DONE, durationMs = 18),
+            ToolStep("2", "terminal", "podman inspect hermes-demo-bob --format '{{json .Mounts}}'", ToolState.DONE, durationMs = 5200),
+            ToolStep("3", "terminal", "systemctl --user show hermes-demo@bob.service", ToolState.ERROR, durationMs = 109),
+            ToolStep("4", "write_file", "verify_bob_restart.py", ToolState.DONE, durationMs = 40),
+            ToolStep("5", "terminal", "podman exec hermes-demo-bob python -m hermes_cli.main", ToolState.RUNNING),
+        )
+        val asst = ChatMessage(
+            role = Role.ASSISTANT, reasoning = "**Vérification du gestionnaire de processus**\nJe regarde d'abord les montages.",
+            content = "Je travaille sur **pc-maison**. Le conteneur `hermes-demo-bob` redémarre bien :\n\n```bash\npodman restart hermes-demo-bob\n```\nRésultat dans `/home/bob/rapport.md`.",
+            tools = tools.map { if (it.state == ToolState.RUNNING) it.copy(state = ToolState.DONE, durationMs = 9200) else it },
+        )
+        val live = ChatMessage(role = Role.ASSISTANT, content = "", tools = tools)
+        rule.setContent {
+            HermesTheme {
+                val c = Hermes.colors
+                Column(Modifier.fillMaxSize().background(c.canvas)) {
+                    Column(Modifier.weight(1f).padding(18.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                        AgentChip("Hermes")
+                        UserMessage(user, noop)
+                        AssistantMessage(asst, showReasoning = false, live = false, actions = noop)
+                        AssistantMessage(live, showReasoning = false, live = true, actions = noop)
+                    }
+                    Composer(
+                        input = "", onInput = {}, placeholder = "Demandez à Hermes…", chip = null, pending = emptyList(),
+                        streaming = true, canSend = false, onAttach = {}, onRemove = {}, onSend = {}, onStop = {},
+                    )
+                }
+            }
+        }
+        save("conversation")
+    }
+}

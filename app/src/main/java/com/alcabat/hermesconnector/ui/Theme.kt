@@ -2,6 +2,7 @@ package com.alcabat.hermesconnector.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -188,11 +189,10 @@ object Hermes {
 fun HermesTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
     CompositionLocalProvider(LocalHermesColors provides if (dark) DarkHermes else LightHermes) {
-        MaterialTheme(
-            colorScheme = if (dark) Dark else Light,
-            typography = typography(),
-            shapes = PortalShapes,
-            content = content,
-        )
+        val scheme = if (dark) Dark else Light
+        MaterialTheme(colorScheme = scheme, typography = typography(), shapes = PortalShapes) {
+            // Couleur de texte par défaut hors des Surface (fonds personnalisés) : sinon noir sur marine.
+            CompositionLocalProvider(LocalContentColor provides scheme.onBackground, content = content)
+        }
     }
 }
