@@ -150,7 +150,7 @@ Prérequis : JDK 17+ (21 recommandé), Android SDK avec `platforms;android-37.0`
 ```bash
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew testDebugUnitTest assembleRelease
-# → app/build/outputs/apk/release/app-release.apk
+# → app/build/outputs/apk/release/HermesConnector-<version>-release.apk
 ```
 
 Stack : Kotlin, Jetpack Compose (Material 3), OkHttp (SSE), kotlinx.serialization,

@@ -4,6 +4,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+/** Version affichée de l'appli : reprise dans le nom des APK (HermesConnector-<version>-release.apk). */
+val appVersion = "1.5.0"
+
+base {
+    archivesName.set("HermesConnector-$appVersion")
+}
+
 android {
     namespace = "com.alcabat.hermesconnector"
     compileSdk {
@@ -15,7 +22,7 @@ android {
         minSdk = 26
         targetSdk = 37
         versionCode = 11
-        versionName = "1.5.0"
+        versionName = appVersion
     }
 
     signingConfigs {

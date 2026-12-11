@@ -37,8 +37,8 @@ jobs:
       - name: Renommer
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/HermesConnector-release.apk
-          cp app/build/outputs/apk/debug/app-debug.apk dist/HermesConnector-debug.apk
+          cp app/build/outputs/apk/release/*.apk dist/
+          cp app/build/outputs/apk/debug/*.apk dist/
 
       - uses: actions/upload-artifact@v4
         with:
