@@ -127,6 +127,9 @@ class FakeHermes(private val canonical: Boolean, private val closeAfterOpen: Boo
                     send(event("message.complete", """{"text":"Bonjour","status":"complete"}"""))
                 }
                 "approval.respond" -> reply("""{"ok":true}""")
+                "inbox.list" -> if (!canonical) send("""{"jsonrpc":"2.0","id":"$id","error":{"code":-32601,"message":"unknown method"}}""")
+                    else reply("""{"items":[{"session_id":"cron1","job_id":"j1","job_name":"Topo Courrier","delivered_at":1700000000.5,"preview":"3 mails importants","unread":true,"running":false},{"session_id":"cron2","job_id":"j1","job_name":"Topo Courrier","delivered_at":1699900000,"preview":"","unread":false,"running":true}],"unread_count":1}""")
+                "inbox.read" -> reply("""{"session_id":"cron1","unread":false}""")
                 "session.list" -> reply(
                     if (canonical) """{"scope":"stored","sessions":[{"session_id":"st1","id":"st1","title":"Test","source":"gui","started_at":1700000000,"message_count":2,"running":false}]}"""
                     else """{"sessions":[{"id":"st1","title":"Test","preview":"Bonjour","started_at":1700000000,"message_count":2}]}"""
@@ -236,6 +239,34 @@ class HermesWebClientTest {
         val rest = HermesWebBackend(client).listSessions()
         assertEquals(listOf("n1"), rest.map { it.id })
         assertEquals(1_700_009_999_000L, rest[0].lastActive)
+        client.close(logout = true)
+    }
+
+    @Test fun inbox() = runBlocking {
+        start(canonical = true)
+        val client = HermesWebClient(server.url("/").toString(), "u", "p")
+        val backend = HermesWebBackend(client, "mail-local")
+        val page = backend.listInbox()!!
+        assertEquals(1, page.unreadCount)
+        assertEquals(listOf("cron1", "cron2"), page.items.map { it.sessionId })
+        assertEquals("Topo Courrier", page.items[0].jobName)
+        assertEquals(1_700_000_000_500L, page.items[0].deliveredAt)
+        assertTrue(page.items[0].unread); assertTrue(page.items[1].running)
+        val list = call("inbox.list")
+        assertEquals("mail-local", list["profile"]!!.jsonPrimitive.content)
+        assertEquals(200, list["limit"]!!.jsonPrimitive.content.toInt())
+        backend.markInboxRead("cron1")
+        val read = call("inbox.read")
+        assertEquals("cron1", read["session_id"]!!.jsonPrimitive.content)
+        assertEquals("true", read["read"]!!.jsonPrimitive.content)
+        assertEquals(setOf("session_id", "read", "profile"), read.keys)
+        client.close(logout = true)
+    }
+
+    @Test fun inboxUnavailableOnOlderServer() = runBlocking {
+        start(canonical = false)
+        val client = HermesWebClient(server.url("/").toString(), "u", "p")
+        assertEquals(null, HermesWebBackend(client).listInbox())
         client.close(logout = true)
     }
 

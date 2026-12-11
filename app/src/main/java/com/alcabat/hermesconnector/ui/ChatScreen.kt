@@ -4,6 +4,11 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import com.alcabat.hermesconnector.net.InboxItem
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.runtime.MutableState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -216,6 +221,11 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
     val pending by vm.pending.collectAsState()
     val voice by vm.voice.collectAsState()
     val busy by vm.busy.collectAsState()
+    val inbox by vm.inbox.collectAsState()
+    val inboxUnread by vm.inboxUnread.collectAsState()
+    val inboxItem by vm.currentInboxItem.collectAsState()
+    val composerFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     val appCtx = LocalContext.current
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.showToast("Micro autorisé : maintenez le bouton pour enregistrer")
@@ -266,6 +276,18 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                     onEditAgent = { vm.navigate(Screen.EditProfile(it, false)); scope.launch { drawer.close() } },
                     onManageProfiles = { vm.navigate(Screen.Profiles); scope.launch { drawer.close() } },
                     busy = busy,
+                    inbox = inbox, inboxUnread = inboxUnread,
+                    onShowInbox = { vm.refreshInbox() },
+                    onInboxOpen = { vm.openInboxItem(it); scope.launch { drawer.close() } },
+                    onInboxDiscuss = {
+                        vm.openInboxItem(it)
+                        scope.launch {
+                            drawer.close()
+                            runCatching { composerFocus.requestFocus() }
+                            keyboard?.show()
+                        }
+                    },
+                    onInboxRead = { item, read -> vm.setInboxRead(item, read) },
                 )
             }
         },
@@ -309,7 +331,10 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize().nestedScroll(userScroll),
                 ) {
-                    if (messages.isNotEmpty()) item(key = "agent-chip") { AgentChip(profile?.name ?: "Hermes") }
+                    if (messages.isNotEmpty()) item(key = "agent-chip") {
+                        val ib = inboxItem
+                        if (ib != null) InboxBanner(ib, profile?.name ?: "l'agent") else AgentChip(profile?.name ?: "Hermes")
+                    }
                     items(messages, key = { it.id }) { m ->
                         val live = streaming && m.id == last?.id
                         if (m.role == Role.USER) UserMessage(m, actions)
@@ -341,6 +366,7 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                 onAttach = { picker.launch(arrayOf("*/*")) },
                 onRemove = { vm.removeAttachment(it) },
                 onSend = { if (vm.send(input)) input = "" },
+                focusRequester = composerFocus,
                 voice = voice, voiceEnabled = isWeb,
                 onVoiceStart = {
                     if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) vm.startVoice()
@@ -480,30 +506,40 @@ internal fun Sidebar(
     onSelectProfile: (String) -> Unit, onAddAgent: (Profile) -> Unit,
     onEditAgent: (Profile) -> Unit, onManageProfiles: () -> Unit,
     startOnAll: Boolean = false, busy: ChatViewModel.Busy = ChatViewModel.Busy(),
+    inbox: ChatViewModel.InboxState = ChatViewModel.InboxState(), inboxUnread: Map<String, Int> = emptyMap(),
+    onShowInbox: () -> Unit = {}, onInboxOpen: (InboxItem) -> Unit = {}, onInboxDiscuss: (InboxItem) -> Unit = {},
+    onInboxRead: (InboxItem, Boolean) -> Unit = { _, _ -> }, startOnInbox: Boolean = false,
 ) {
-    // Deux pages : l'accueil (3 dernières conversations par agent) et la liste complète,
-    // qui glisse de la droite vers la gauche.
-    var all by rememberSaveable { mutableStateOf(startOnAll) }
-    BackHandler(enabled = all) { all = false }
+    // Pages : l'accueil (3 dernières conversations par agent), la liste complète et l'Inbox,
+    // qui glissent de la droite vers la gauche.
+    var page by rememberSaveable { mutableStateOf(if (startOnInbox) "inbox" else if (startOnAll) "all" else "main") }
+    BackHandler(enabled = page != "main") { page = "main" }
     AnimatedContent(
-        targetState = all,
+        targetState = (page != "main") to page,
         transitionSpec = {
-            if (targetState) slideInHorizontally { it } togetherWith slideOutHorizontally { -it / 3 } + fadeOut()
+            if (targetState.first) slideInHorizontally { it } togetherWith slideOutHorizontally { -it / 3 } + fadeOut()
             else slideInHorizontally { -it / 3 } + fadeIn() togetherWith slideOutHorizontally { it }
         },
         label = "sidebar",
-    ) { showAll ->
-        if (showAll && profile != null) {
+    ) { (sub, which) ->
+        if (sub && which == "inbox" && profile != null) {
+            InboxPage(
+                profile, inbox, currentId,
+                onBack = { page = "main" }, onRefresh = onShowInbox,
+                onOpen = { onInboxOpen(it); page = "main" }, onDiscuss = { onInboxDiscuss(it); page = "main" }, onRead = onInboxRead,
+            )
+        } else if (sub && profile != null) {
             AllConversations(
                 profile, conversations, currentId, isWeb, busy,
-                onBack = { all = false }, onNew = onNew, onRefresh = onRefresh,
-                onOpen = { onOpen(it); all = false }, onRename = onRename, onDelete = onDelete,
+                onBack = { page = "main" }, onNew = onNew, onRefresh = onRefresh,
+                onOpen = { onOpen(it); page = "main" }, onRename = onRename, onDelete = onDelete,
             )
         } else {
             SidebarMain(
                 profile, profiles, conversations, currentId, isWeb, status, streaming,
                 onNew, onRefresh, onOpen, onRename, onDelete, onSelectProfile, onAddAgent, onEditAgent, onManageProfiles,
-                onShowAll = { all = true }, busy = busy,
+                onShowAll = { page = "all" }, busy = busy,
+                inbox = inbox, inboxUnread = inboxUnread, onShowInbox = { onShowInbox(); page = "inbox" },
             )
         }
     }
@@ -609,6 +645,8 @@ private fun SidebarMain(
     onSelectProfile: (String) -> Unit, onAddAgent: (Profile) -> Unit,
     onEditAgent: (Profile) -> Unit, onManageProfiles: () -> Unit,
     onShowAll: () -> Unit, busy: ChatViewModel.Busy = ChatViewModel.Busy(),
+    inbox: ChatViewModel.InboxState = ChatViewModel.InboxState(), inboxUnread: Map<String, Int> = emptyMap(),
+    onShowInbox: () -> Unit = {},
 ) {
     val colors = Hermes.colors
     var query by rememberSaveable { mutableStateOf("") }
@@ -643,6 +681,23 @@ private fun SidebarMain(
             Spacer(Modifier.width(10.dp))
             Text("Nouveau chat", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
             profile?.let { Avatar(it.name, 24.dp) }
+        }
+        if (isWeb && inbox.available) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onShowInbox)
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Inbox, null, tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Inbox", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                if (inbox.items.any { it.running }) {
+                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = colors.brandInk)
+                    Spacer(Modifier.width(8.dp))
+                }
+                if (inbox.unread > 0) CountBadge(inbox.unread)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.textTertiary, modifier = Modifier.size(18.dp))
+            }
         }
         if (searching) {
             Row(
@@ -691,7 +746,7 @@ private fun SidebarMain(
                     val active = a.id == profile?.id
                     item(key = "agent-${a.id}") {
                         Box(Modifier.fillMaxWidth().background(colors.fill).padding(horizontal = 8.dp, vertical = 4.dp)) {
-                            AgentCard(a, active, working = a.id in busy.working || (active && streaming), waiting = a.id in busy.waiting, onClick = { onSelectProfile(a.id) }, onEdit = { onEditAgent(a) })
+                            AgentCard(a, active, working = a.id in busy.working || (active && streaming), waiting = a.id in busy.waiting, unread = inboxUnread[a.id] ?: 0, onClick = { onSelectProfile(a.id) }, onEdit = { onEditAgent(a) })
                         }
                     }
                     if (active) {
@@ -740,7 +795,7 @@ private fun SidebarMain(
 private fun shortStatus(s: Status) = s.label.substringBefore(" ·")
 
 @Composable
-private fun AgentCard(p: Profile, active: Boolean, working: Boolean, waiting: Boolean = false, onClick: () -> Unit, onEdit: () -> Unit) {
+private fun AgentCard(p: Profile, active: Boolean, working: Boolean, waiting: Boolean = false, unread: Int = 0, onClick: () -> Unit, onEdit: () -> Unit) {
     val colors = Hermes.colors
     val shape = RoundedCornerShape(10.dp)
     Row(
@@ -753,7 +808,18 @@ private fun AgentCard(p: Profile, active: Boolean, working: Boolean, waiting: Bo
         Avatar(p.name, 38.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(p.name, style = MaterialTheme.typography.titleSmall, color = if (active) Color.White else MaterialTheme.colorScheme.onSurface, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    p.name, style = MaterialTheme.typography.titleSmall, color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                )
+                if (unread > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Default.Inbox, "Comptes rendus non lus", tint = if (active) Color.White else colors.brandInk, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(3.dp))
+                    CountBadge(unread, onBrand = active)
+                }
+            }
             if (waiting) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Shield, null, tint = colors.warning, modifier = Modifier.size(12.dp))
@@ -1128,6 +1194,7 @@ internal fun Composer(
     input: String, onInput: (String) -> Unit, placeholder: String, chip: String?,
     pending: List<Attachment>, streaming: Boolean, canSend: Boolean,
     onAttach: () -> Unit, onRemove: (Attachment) -> Unit, onSend: () -> Unit, onStop: () -> Unit,
+    focusRequester: FocusRequester? = null,
     voice: ChatViewModel.Voice = ChatViewModel.Voice.IDLE, voiceEnabled: Boolean = false,
     onVoiceStart: () -> Boolean = { false }, onVoiceEnd: (send: Boolean) -> Unit = {}, voiceLevel: () -> Float = { 0f },
 ) {
@@ -1191,7 +1258,7 @@ internal fun Composer(
                                 keyboardType = KeyboardType.Text,
                                 imeAction = ImeAction.Default,
                             ),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp).let { m -> focusRequester?.let { m.focusRequester(it) } ?: m },
                         )
                     }
                     if (chip != null && input.isEmpty()) {
@@ -1390,4 +1457,151 @@ internal fun rememberFollowBottom(
         if (followState.value && itemCount > 0 && !listState.isScrollInProgress) listState.scrollToItem(itemIndex, Int.MAX_VALUE / 2)
     }
     return followState to connection
+}
+
+@Composable
+private fun CountBadge(n: Int, onBrand: Boolean = false) {
+    val colors = Hermes.colors
+    Box(
+        Modifier.padding(end = 4.dp).heightIn(min = 18.dp).widthIn(min = 18.dp).clip(CircleShape)
+            .background(if (onBrand) Color.White else colors.brand).padding(horizontal = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(if (n > 99) "99+" else "$n", style = MaterialTheme.typography.labelSmall, color = if (onBrand) colors.brand else Color.White) }
+}
+
+/** Inbox de l'agent actif : comptes rendus des tâches planifiées, du plus récent au plus ancien. */
+@Composable
+private fun InboxPage(
+    profile: Profile, inbox: ChatViewModel.InboxState, currentId: String?,
+    onBack: () -> Unit, onRefresh: () -> Unit, onOpen: (InboxItem) -> Unit, onDiscuss: (InboxItem) -> Unit,
+    onRead: (InboxItem, Boolean) -> Unit,
+) {
+    val colors = Hermes.colors
+    Column(Modifier.fillMaxSize().background(colors.sidebar)) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = colors.textSecondary) }
+            Avatar(profile.name, 30.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(profile.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (inbox.unread > 0) "${inbox.unread} non lu${if (inbox.unread > 1) "s" else ""}" else "Tout est lu",
+                    style = MaterialTheme.typography.labelSmall, color = colors.textTertiary,
+                )
+            }
+            if (inbox.loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.brandInk)
+            else IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Actualiser", tint = colors.textSecondary) }
+        }
+        Text(
+            "Inbox", fontFamily = Oswald, fontWeight = FontWeight.Medium, fontSize = 28.sp,
+            modifier = Modifier.padding(start = 18.dp, top = 6.dp, bottom = 2.dp),
+        )
+        Text(
+            "Comptes rendus des tâches planifiées. Ouvrez-en un pour le lire, ou écrivez-y pour en discuter avec l'agent.",
+            style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(horizontal = 18.dp),
+        )
+        inbox.error?.let { Text("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = colors.danger, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) }
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (inbox.items.isEmpty() && !inbox.loading) {
+                item {
+                    Text(
+                        "Aucun compte rendu pour le moment.", style = MaterialTheme.typography.bodySmall,
+                        color = colors.textTertiary, modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+            items(inbox.items, key = { it.sessionId }) { item ->
+                InboxRow(item, item.sessionId == currentId, onOpen = { onOpen(item) }, onDiscuss = { onDiscuss(item) }, onRead = { onRead(item, it) })
+            }
+        }
+        Spacer(Modifier.navigationBarsPadding())
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun InboxRow(item: InboxItem, selected: Boolean, onOpen: () -> Unit, onDiscuss: () -> Unit, onRead: (Boolean) -> Unit) {
+    val colors = Hermes.colors
+    var menu by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    Box {
+        Column(
+            Modifier.fillMaxWidth().clip(shape).background(if (selected) colors.fill else colors.card)
+                .border(0.5.dp, if (item.unread) colors.brandInk.copy(alpha = 0.6f) else colors.border, shape)
+                .combinedClickable(onClick = onOpen, onLongClick = { menu = true })
+                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.unread) { Box(Modifier.size(7.dp).clip(CircleShape).background(colors.brandInk)); Spacer(Modifier.width(7.dp)) }
+                Text("📬", fontSize = 14.sp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    item.jobName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    fontWeight = if (item.unread) FontWeight.SemiBold else FontWeight.Medium, modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                if (item.running) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = colors.brandInk)
+                else Text(inboxDate(item.deliveredAt), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+            }
+            if (item.preview.isNotBlank()) {
+                Text(
+                    item.preview, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onOpen, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                    Text("Ouvrir le rapport", style = MaterialTheme.typography.labelLarge, color = colors.brandInk)
+                }
+                Text("·", color = colors.textTertiary, modifier = Modifier.padding(horizontal = 8.dp))
+                TextButton(onClick = onDiscuss, enabled = !item.running, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                    Text(
+                        if (item.running) "En cours…" else "En discuter", style = MaterialTheme.typography.labelLarge,
+                        color = if (item.running) colors.textTertiary else colors.brandInk,
+                    )
+                }
+            }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = colors.card) {
+            DropdownMenuItem(
+                text = { Text(if (item.unread) "Marquer comme lu" else "Marquer comme non lu") },
+                onClick = { menu = false; onRead(item.unread) },
+            )
+        }
+    }
+}
+
+private fun inboxDate(ms: Long): String {
+    if (ms <= 0) return ""
+    val d = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+    val now = java.util.Calendar.getInstance()
+    val sameDay = d.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) && d.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)
+    val fmt = if (sameDay) "HH:mm" else if (d.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR)) "d MMM" else "d MMM yyyy"
+    return java.text.SimpleDateFormat(fmt, java.util.Locale.FRENCH).format(d.time)
+}
+
+/** En tête d'un rapport de l'Inbox ouvert dans le chat. */
+@Composable
+internal fun InboxBanner(item: InboxItem, agent: String) {
+    val colors = Hermes.colors
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(colors.card).border(0.5.dp, colors.brandInk.copy(alpha = 0.45f), shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("📬", fontSize = 18.sp)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                item.jobName + (inboxDate(item.deliveredAt).takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""),
+                style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (item.running) "Tâche planifiée en cours d'exécution — lecture seule pour l'instant."
+                else "Compte rendu de tâche planifiée. Écrivez ci-dessous pour en discuter avec $agent.",
+                style = MaterialTheme.typography.bodySmall, color = colors.textTertiary,
+            )
+        }
+    }
 }

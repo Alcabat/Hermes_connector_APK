@@ -19,6 +19,19 @@ import java.util.UUID
 data class RemoteSession(val id: String, val title: String, val preview: String, val startedAt: Long, val messageCount: Int, val lastActive: Long = startedAt)
 
 /** Agent (profil Hermes) servi par le serveur web : `GET /api/profiles`. */
+/** Élément de l'Inbox : un passage de tâche planifiée (cron) déposé comme session. */
+data class InboxItem(
+    val sessionId: String,
+    val jobId: String,
+    val jobName: String,
+    val deliveredAt: Long,
+    val preview: String,
+    val unread: Boolean,
+    val running: Boolean,
+)
+
+data class InboxPage(val items: List<InboxItem>, val unreadCount: Int)
+
 data class RemoteAgent(val name: String, val displayName: String, val description: String, val isDefault: Boolean)
 
 /** Session ouverte : identifiant vivant + identité d'exécution (canonical). */
@@ -113,6 +126,43 @@ class HermesWebBackend(val client: HermesWebClient, private val profile: String?
             )
         }
     }
+
+    /**
+     * Inbox de l'agent (comptes rendus des tâches planifiées), du plus récent au plus ancien.
+     * Null si le serveur ne la propose pas (méthode inconnue : version ou connexion sans Inbox).
+     */
+    suspend fun listInbox(limit: Int = 200): InboxPage? {
+        client.ensureConnected()
+        val res = try {
+            call("inbox.list", buildJsonObject { put("limit", limit.coerceIn(1, 200)) })
+        } catch (e: HermesWebException) {
+            if (e.code == -32601) return null // méthode inconnue : serveur ou connexion sans Inbox
+            throw e
+        } as? JsonObject ?: return null
+        val items = (res["items"] as? JsonArray).orEmpty().mapNotNull { r ->
+            val o = r as? JsonObject ?: return@mapNotNull null
+            val sid = o.str("session_id") ?: return@mapNotNull null
+            InboxItem(
+                sessionId = sid,
+                jobId = o.str("job_id").orEmpty(),
+                jobName = o.str("job_name")?.takeIf { it.isNotBlank() } ?: o.str("job_id").orEmpty().ifBlank { "Tâche planifiée" },
+                deliveredAt = seconds(o.num("delivered_at")) ?: 0L,
+                preview = o.str("preview").orEmpty(),
+                unread = (o["unread"] as? JsonPrimitive)?.booleanOrNull == true,
+                running = (o["running"] as? JsonPrimitive)?.booleanOrNull == true,
+            )
+        }
+        val unread = o2int(res["unread_count"]) ?: items.count { it.unread }
+        return InboxPage(items, unread)
+    }
+
+    /** Marque un élément de l'Inbox lu (ou non lu) ; l'état est partagé avec Desktop. */
+    suspend fun markInboxRead(sessionId: String, read: Boolean = true) {
+        client.ensureConnected()
+        call("inbox.read", buildJsonObject { put("session_id", sessionId); put("read", read) })
+    }
+
+    private fun o2int(e: JsonElement?) = (e as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.toInt()
 
     /**
      * Transcription d'un message vocal par le serveur (route utilisée par Hermes Desktop, même

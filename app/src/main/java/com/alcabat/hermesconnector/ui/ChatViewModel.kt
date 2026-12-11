@@ -19,6 +19,7 @@ import com.alcabat.hermesconnector.net.ConnectionTest
 import com.alcabat.hermesconnector.net.GatewayEvent
 import com.alcabat.hermesconnector.net.HermesWebBackend
 import com.alcabat.hermesconnector.net.RemoteAgent
+import com.alcabat.hermesconnector.net.InboxItem
 import com.alcabat.hermesconnector.net.HermesWebClient
 import com.alcabat.hermesconnector.net.HermesWebException
 import com.alcabat.hermesconnector.net.InteractivePrompt
@@ -596,7 +597,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun onWebEvent(backend: HermesWebBackend, e: GatewayEvent, turn: Turn = fg) {
         val sid = turn.sessionId
-        if (e.type == "sessions.changed") { if (turn === fg) viewModelScope.launch { refreshRemoteList(backend) }; return }
+        if (e.type == "sessions.changed") {
+            if (turn === fg) {
+                viewModelScope.launch { refreshRemoteList(backend, quiet = true) }
+                activeProfile.value?.takeIf { it.isWeb && inboxByProfile.value[it.id]?.available == true }?.let { scheduleInbox(it) }
+            }
+            return
+        }
         if (sid == null || (e.sessionId != null && e.sessionId != sid)) return
         e.executionGeneration?.let { g -> if (g >= (turn.generation ?: -1)) turn.generation = g }
         // Tout autre événement passe après le texte déjà reçu (ordre conservé).
@@ -828,11 +835,106 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        viewModelScope.launch {
+            connectJob?.join()
+            if (backend.client.state.value is WebState.Connected) scheduleInbox(p, delayMs = 0)
+        }
         refreshRemoteList(backend, quiet = true)
         // La liste a pu échouer pendant que le réseau montait : on la relit une fois connecté.
         if (_conversations.value.isEmpty()) {
             connectJob?.join()
             if (backend.client.state.value is WebState.Connected) refreshRemoteList(backend, quiet)
+        }
+    }
+
+    // ---------- Inbox (comptes rendus des tâches planifiées) ----------
+    /** Inbox d'un agent ; [available] = faux tant que le serveur n'a pas répondu à `inbox.list`. */
+    data class InboxState(
+        val available: Boolean = false,
+        val loading: Boolean = false,
+        val items: List<InboxItem> = emptyList(),
+        val unread: Int = 0,
+        val error: String? = null,
+    )
+    private val inboxByProfile = MutableStateFlow<Map<String, InboxState>>(emptyMap())
+    val inbox: StateFlow<InboxState> = combine(inboxByProfile, activeProfile) { m, p -> m[p?.id] ?: InboxState() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, InboxState())
+    /** Non lus par agent (badges de la barre latérale). */
+    val inboxUnread: StateFlow<Map<String, Int>> = combine(inboxByProfile, activeProfile) { m, _ -> m.mapValues { it.value.unread } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    /** Élément de l'Inbox affiché dans la conversation courante (bandeau « rapport planifié »). */
+    val currentInboxItem: StateFlow<InboxItem?> = combine(inbox, _current) { s, c ->
+        val ids = setOfNotNull(c?.serverSessionId, c?.id)
+        s.items.firstOrNull { it.sessionId in ids }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Passages déjà vus terminés, par agent : seuls les suivants déclenchent une alerte. */
+    private val inboxSettled = mutableMapOf<String, MutableSet<String>>()
+    private val inboxJobs = mutableMapOf<String, Job>()
+
+    private fun setInbox(profileId: String, f: (InboxState) -> InboxState) =
+        inboxByProfile.update { it + (profileId to f(it[profileId] ?: InboxState())) }
+
+    fun refreshInbox() {
+        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        if (web[p.id]?.backend?.client?.state?.value !is WebState.Connected) { refreshConversations(quiet = true); return }
+        scheduleInbox(p, delayMs = 0)
+    }
+
+    /** Relit l'Inbox (regroupé : une fin de passage modifie la base plusieurs fois de suite). */
+    private fun scheduleInbox(p: Profile, delayMs: Long = 1500) {
+        inboxJobs[p.id]?.cancel()
+        inboxJobs[p.id] = viewModelScope.launch { delay(delayMs); loadInbox(p) }
+    }
+
+    private suspend fun loadInbox(p: Profile) {
+        val backend = web[p.id]?.backend ?: return
+        setInbox(p.id) { it.copy(loading = true) }
+        try {
+            val page = backend.listInbox()
+            if (page == null) { setInbox(p.id) { InboxState(available = false) }; return }
+            val settled = inboxSettled[p.id]
+            val finished = page.items.filter { !it.running }
+            if (settled != null) announceInbox(p, finished.filter { it.unread && it.sessionId !in settled })
+            inboxSettled.getOrPut(p.id) { mutableSetOf() } += finished.map { it.sessionId }
+            setInbox(p.id) { InboxState(available = true, items = page.items, unread = page.unreadCount) }
+        } catch (e: HermesWebException) {
+            setInbox(p.id) { it.copy(loading = false, error = e.message) }
+        }
+    }
+
+    /** Nouveau compte rendu terminé depuis la dernière lecture (jamais au lancement ni à la reconnexion). */
+    private fun announceInbox(p: Profile, fresh: List<InboxItem>) {
+        if (fresh.isEmpty()) return
+        val title = if (fresh.size == 1) "${p.name} · ${fresh[0].jobName}" else "${p.name} · ${fresh.size} nouveaux comptes rendus"
+        val body = if (fresh.size == 1) fresh[0].preview.ifBlank { "Nouveau compte rendu dans l'Inbox" } else "Ouvrez l'Inbox pour les consulter"
+        if (app.foreground) _toast.value = "📬 $title" else Notifier.reply(app, title, body, false)
+    }
+
+    /** Ouvre le rapport : c'est une session ; y écrire en fait une discussion avec l'agent (une fois le passage terminé). */
+    fun openInboxItem(item: InboxItem) {
+        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        if (item.unread) setInboxRead(item, true)
+        openConversation(
+            Conversation(
+                id = item.sessionId, profileId = p.id, title = item.jobName, serverSessionId = item.sessionId,
+                remote = true, updatedAt = item.deliveredAt,
+            ),
+        )
+    }
+
+    /** Lu / non lu, appliqué tout de suite puis confirmé par le serveur (annulé en cas d'échec). */
+    fun setInboxRead(item: InboxItem, read: Boolean) {
+        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        fun apply(r: Boolean) = setInbox(p.id) { s ->
+            val items = s.items.map { if (it.sessionId == item.sessionId) it.copy(unread = !r) else it }
+            s.copy(items = items, unread = items.count { it.unread })
+        }
+        apply(read)
+        viewModelScope.launch {
+            try { backendFor(p).markInboxRead(item.sessionId, read) } catch (e: HermesWebException) {
+                apply(!read); _toast.value = "Inbox : ${e.message}"
+            }
         }
     }
 
@@ -1063,6 +1165,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (_streaming.value) return false
         val atts = _pending.value
         if (text.isBlank() && atts.isEmpty()) return false
+        if (currentInboxItem.value?.running == true) {
+            _toast.value = "Le passage de cette tâche est encore en cours : vous pourrez en discuter une fois terminé."
+            return false
+        }
         draftToSend = text.trim() to atts
         _pending.value = emptyList()
         if (!localNetworkOk(p) { send2() }) return true

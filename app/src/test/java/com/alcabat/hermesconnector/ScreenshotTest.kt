@@ -174,4 +174,57 @@ class ScreenshotTest {
         }
         save("composer")
     }
+
+    @Test
+    fun inboxPage() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        val items = listOf(
+            com.alcabat.hermesconnector.net.InboxItem("s1", "j1", "Topo Courrier", now - 3_600_000, "3 mails importants : facture EDF, rendez-vous dentiste, colis en attente.", unread = true, running = false),
+            com.alcabat.hermesconnector.net.InboxItem("s0", "j2", "Veille marchés", now - 60_000, "", unread = false, running = true),
+            com.alcabat.hermesconnector.net.InboxItem("s2", "j1", "Topo Courrier", now - 86_400_000, "Rien d'urgent hier.", unread = false, running = false),
+        )
+        rule.setContent {
+            HermesTheme {
+                val c = Hermes.colors
+                Row(Modifier.fillMaxSize().background(c.canvas)) {
+                    Box(Modifier.width(330.dp).background(c.sidebar)) {
+                        Sidebar(
+                            profile = agents[1], profiles = agents, conversations = emptyList(), currentId = null,
+                            isWeb = true, status = Status(c.success, "Connecté · Tailscale"), streaming = false,
+                            onNew = {}, onRefresh = {}, onOpen = {}, onRename = {}, onDelete = {},
+                            onSelectProfile = {}, onAddAgent = {}, onEditAgent = {}, onManageProfiles = {},
+                            inbox = com.alcabat.hermesconnector.ui.ChatViewModel.InboxState(available = true, items = items, unread = 1),
+                            startOnInbox = true,
+                        )
+                    }
+                }
+            }
+        }
+        save("inbox")
+    }
+
+    @Test
+    fun inboxBannerAndEntry() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        val item = com.alcabat.hermesconnector.net.InboxItem("s1", "j1", "Topo Courrier", now - 3_600_000, "", unread = false, running = false)
+        rule.setContent {
+            HermesTheme {
+                val c = Hermes.colors
+                Row(Modifier.fillMaxSize().background(c.canvas)) {
+                    Box(Modifier.width(330.dp).background(c.sidebar)) {
+                        Sidebar(
+                            profile = agents[1], profiles = agents, conversations = emptyList(), currentId = null,
+                            isWeb = true, status = Status(c.success, "Connecté · Tailscale"), streaming = false,
+                            onNew = {}, onRefresh = {}, onOpen = {}, onRename = {}, onDelete = {},
+                            onSelectProfile = {}, onAddAgent = {}, onEditAgent = {}, onManageProfiles = {},
+                            inbox = com.alcabat.hermesconnector.ui.ChatViewModel.InboxState(available = true, items = listOf(item.copy(unread = true)), unread = 2),
+                            inboxUnread = mapOf(agents[1].id to 2, agents[3].id to 1),
+                        )
+                    }
+                    Column(Modifier.padding(12.dp)) { com.alcabat.hermesconnector.ui.InboxBanner(item, "Hermes") }
+                }
+            }
+        }
+        save("inbox-entry")
+    }
 }

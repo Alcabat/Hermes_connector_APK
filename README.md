@@ -111,6 +111,18 @@ Chaque appel de session porte alors le champ `profile` (routage utilisé par Her
 l'historique est lu comme dans Hermes Desktop : `GET /api/sessions` (agent du serveur) ou `GET /api/profiles/sessions` (agent nommé), triés par dernière activité, 100 max. Un serveur
 lancé en mode isolé ne montre que l'agent de l'identifiant ; un agent inconnu répond `4064`.
 
+## Inbox (comptes rendus des tâches planifiées)
+
+Les tâches planifiées (cron) livrées dans l'Inbox apparaissent sous **Inbox** dans le panneau, pour
+l'agent actif (`inbox.list` / `inbox.read`, état lu/non lu partagé avec Hermes Desktop). Chaque
+compte rendu est une session : **Ouvrir le rapport** l'affiche, **En discuter** l'ouvre et place le
+curseur dans la saisie ; le premier message en fait une discussion normale avec l'agent (une fois le
+passage terminé — en lecture seule tant qu'il tourne). Rien n'est recopié dans un autre chat.
+Un nouveau compte rendu terminé déclenche une notification. Sur un serveur sans Inbox, l'entrée
+n'apparaît pas.
+
+![Inbox](docs/apercu-inbox.png)
+
 ## Accès distant via Tailscale
 
 Mode de connexion **Tailscale** (en plus de *Direct* et *WireGuard intégré*) : l'appli s'appuie sur
