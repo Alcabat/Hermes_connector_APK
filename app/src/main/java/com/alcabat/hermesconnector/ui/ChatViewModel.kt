@@ -186,6 +186,123 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var webAssistantId: String? = null
     private var reconnecting = false
 
+    /**
+     * État d'un tour de l'agent. Le tour affiché ([fg]) est relié aux flux de l'écran ; quand on
+     * change de conversation ou d'agent pendant qu'il travaille, son état part dans un [BgTurn] qui
+     * continue de recevoir les événements (texte, réflexion, outils, autorisations), puis revient
+     * tel quel à l'écran quand on rouvre la conversation.
+     */
+    private interface Turn {
+        val profileId: String?
+        val sessionId: String?
+        var conv: Conversation?
+        var streaming: Boolean
+        var activity: String?
+        var prompts: List<InteractivePrompt>
+        var assistantId: String?
+        var generation: Long?
+        fun updateConv(f: (Conversation?) -> Conversation?) { conv = f(conv) }
+        fun updatePrompts(f: (List<InteractivePrompt>) -> List<InteractivePrompt>) { prompts = f(prompts) }
+    }
+
+    private val fg = object : Turn {
+        override val profileId get() = activeProfile.value?.id
+        override val sessionId get() = liveSessionId
+        override var conv: Conversation? get() = _current.value; set(v) { _current.value = v }
+        override var streaming: Boolean get() = _streaming.value; set(v) { _streaming.value = v }
+        override var activity: String? get() = _activity.value; set(v) { _activity.value = v }
+        override var prompts: List<InteractivePrompt> get() = _prompts.value; set(v) { _prompts.value = v }
+        override var assistantId: String? get() = webAssistantId; set(v) { webAssistantId = v }
+        override var generation: Long? get() = executionGeneration; set(v) { executionGeneration = v }
+    }
+
+    private class BgTurn(
+        override val profileId: String,
+        override val sessionId: String,
+        override var conv: Conversation?,
+        override var streaming: Boolean,
+        override var activity: String?,
+        override var prompts: List<InteractivePrompt>,
+        override var assistantId: String?,
+        override var generation: Long?,
+    ) : Turn {
+        val storedId get() = conv?.serverSessionId
+    }
+
+    /** Tours qui continuent hors écran, par id de session live. */
+    private val bg = mutableMapOf<String, BgTurn>()
+
+    /** Activité d'un agent / d'une conversation pour la barre latérale. */
+    data class Busy(val sessions: Set<String> = emptySet(), val working: Set<String> = emptySet(), val waiting: Set<String> = emptySet())
+    private val _bgBusy = MutableStateFlow(Busy())
+    val busy: StateFlow<Busy> = combine(_bgBusy, _streaming, _prompts, _current, activeProfile) { b, s, pr, c, p ->
+        val pid = p?.id
+        if (pid == null || (!s && pr.isEmpty())) b
+        else Busy(
+            sessions = b.sessions + setOfNotNull(c?.serverSessionId, c?.id),
+            working = if (s && pr.isEmpty()) b.working + pid else b.working,
+            waiting = if (pr.isNotEmpty()) b.waiting + pid else b.waiting,
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, Busy())
+
+    private fun publishBg() {
+        _bgBusy.value = Busy(
+            sessions = bg.values.flatMap { listOfNotNull(it.storedId, it.conv?.id) }.toSet(),
+            working = bg.values.filter { it.prompts.isEmpty() }.map { it.profileId }.toSet(),
+            waiting = bg.values.filter { it.prompts.isNotEmpty() }.map { it.profileId }.toSet(),
+        )
+    }
+
+    /** Événement du serveur d'un agent : vers le tour affiché, ou vers un tour qui tourne hors écran. */
+    private fun routeWebEvent(profileId: String, backend: HermesWebBackend, e: GatewayEvent) {
+        val shown = activeProfile.value?.id == profileId
+        val t = e.sessionId?.let { bg[it] }?.takeIf { it.profileId == profileId }
+        if (t != null && !(shown && liveSessionId == t.sessionId)) {
+            val before = t.prompts.map { it.key }.toSet()
+            onWebEvent(backend, e, t)
+            if (bg[t.sessionId] === t) {
+                t.prompts.filter { it.key !in before }.forEach { notifyBgPrompt(t, it) }
+                publishBg()
+            }
+            return
+        }
+        if (shown) onWebEvent(backend, e)
+    }
+
+    private fun notifyBgPrompt(t: BgTurn, pr: InteractivePrompt) {
+        val name = profiles.value.firstOrNull { it.id == t.profileId }?.name ?: "Hermes"
+        val approval = pr.kind == InteractivePrompt.Kind.APPROVAL
+        if (app.foreground) _toast.value = "$name attend ${if (approval) "une autorisation" else "une réponse"} : « ${t.conv?.title ?: "conversation"} »"
+        else Notifier.approval(
+            app, name, if (approval) "autorisation requise" else "une question pour vous",
+            if (approval) listOfNotNull(pr.description, pr.command).joinToString(" — ") else pr.questions.firstOrNull()?.question,
+        )
+    }
+
+    /** Met de côté le tour affiché s'il est en cours (appelé avant de quitter la conversation). */
+    private fun parkForeground() {
+        val p = activeProfile.value ?: return
+        val sid = liveSessionId ?: return
+        if (!p.isWeb || (!_streaming.value && _prompts.value.isEmpty())) return
+        bg[sid] = BgTurn(p.id, sid, _current.value, _streaming.value, _activity.value, _prompts.value, webAssistantId, executionGeneration)
+        publishBg()
+    }
+
+    /** Ramène à l'écran un tour mis de côté ; faux si aucun ne correspond (ou connexion perdue entre-temps). */
+    private fun restoreTurn(t: BgTurn): Boolean {
+        val p = activeProfile.value ?: return false
+        if (p.id != t.profileId) return false
+        bg.remove(t.sessionId); publishBg()
+        if (web[p.id]?.backend?.client?.state?.value !is WebState.Connected) return false
+        liveSessionId = t.sessionId; executionGeneration = t.generation; webAssistantId = t.assistantId
+        _current.value = t.conv; _prompts.value = t.prompts; _activity.value = t.activity; _streaming.value = t.streaming
+        return true
+    }
+
+    private fun bgFor(c: Conversation): BgTurn? = bg.values.firstOrNull { b ->
+        b.profileId == c.profileId && (b.storedId != null && b.storedId == (c.serverSessionId ?: c.id) || b.conv?.id == c.id)
+    }
+
     init {
         runCatching {
             application.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(netCallback)
@@ -373,10 +490,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         web[p.id]?.let { if (it.fingerprint == fp) return it.backend else closeEntry(it, logout = true) }
         val backend = HermesWebBackend(HermesWebClient(p.baseUrl, p.username, p.password), p.hermesProfile)
         val jobs = listOf(
-            viewModelScope.launch { backend.client.events.collect { if (activeProfile.value?.id == p.id) onWebEvent(backend, it) } },
+            viewModelScope.launch { backend.client.events.collect { routeWebEvent(p.id, backend, it) } },
             viewModelScope.launch { backend.client.serverRequests.collect { onServerRequest(p.id, backend, it) } },
             viewModelScope.launch {
                 backend.client.state.collect { st ->
+                    // Connexion perdue : les tours mis de côté seront relus depuis le serveur à la réouverture.
+                    if ((st is WebState.Disconnected || st is WebState.Failed) && bg.values.removeAll { it.profileId == p.id }) publishBg()
                     if (activeProfile.value?.id == p.id) {
                         _webState.value = st
                         if ((st is WebState.Disconnected || st is WebState.Failed) && _streaming.value && liveSessionId != null) reconnectAndReconcile(backend)
@@ -400,20 +519,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             backend.client.fail(req.id, -32601, "Non pris en charge par l'application Android : ${req.method}")
             return
         }
+        val parked = bg[prompt.sessionId]?.takeIf { it.profileId == profileId }
+        if (parked != null && !(activeProfile.value?.id == profileId && liveSessionId == parked.sessionId)) {
+            if (parked.prompts.none { it.key == prompt.key }) { parked.prompts = parked.prompts + prompt; notifyBgPrompt(parked, prompt); publishBg() }
+            return
+        }
         if (activeProfile.value?.id != profileId) return
         _prompts.update { list -> if (list.any { it.key == prompt.key }) list else list + prompt }
     }
 
-    private fun updateAssistant(transform: (ChatMessage) -> ChatMessage) {
-        val id = webAssistantId ?: return
-        _current.update { c -> c?.copy(messages = c.messages.map { if (it.id == id) transform(it) else it }) }
+    private fun updateAssistant(t: Turn = fg, transform: (ChatMessage) -> ChatMessage) {
+        val id = t.assistantId ?: return
+        t.updateConv { c -> c?.copy(messages = c.messages.map { if (it.id == id) transform(it) else it }) }
     }
 
-    private fun ensureAssistant(): String {
-        webAssistantId?.let { id -> if (_current.value?.messages?.any { it.id == id } == true) return id }
+    private fun ensureAssistant(t: Turn = fg): String {
+        t.assistantId?.let { id -> if (t.conv?.messages?.any { it.id == id } == true) return id }
         val m = ChatMessage(role = Role.ASSISTANT, content = "")
-        _current.update { c -> c?.copy(messages = c.messages + m) }
-        webAssistantId = m.id
+        t.updateConv { c -> c?.copy(messages = c.messages + m) }
+        t.assistantId = m.id
         return m.id
     }
 
@@ -444,68 +568,68 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun List<ToolStep>.settle() = map { if (it.state == ToolState.RUNNING) it.copy(state = ToolState.DONE, durationMs = System.currentTimeMillis() - it.startedAt) else it }
 
-    private fun onWebEvent(backend: HermesWebBackend, e: GatewayEvent) {
-        val sid = liveSessionId
-        if (e.type == "sessions.changed") { viewModelScope.launch { refreshRemoteList(backend) }; return }
+    private fun onWebEvent(backend: HermesWebBackend, e: GatewayEvent, turn: Turn = fg) {
+        val sid = turn.sessionId
+        if (e.type == "sessions.changed") { if (turn === fg) viewModelScope.launch { refreshRemoteList(backend) }; return }
         if (sid == null || (e.sessionId != null && e.sessionId != sid)) return
-        e.executionGeneration?.let { g -> if (g >= (executionGeneration ?: -1)) executionGeneration = g }
+        e.executionGeneration?.let { g -> if (g >= (turn.generation ?: -1)) turn.generation = g }
         when (e.type) {
-            "message.start" -> { _streaming.value = true; ensureAssistant() }
+            "message.start" -> { turn.streaming = true; ensureAssistant(turn) }
             "message.delta" -> {
                 val t = str(e, "text") ?: return
-                ensureAssistant(); updateAssistant { it.copy(content = it.content + t) }; _activity.value = null
+                ensureAssistant(turn); updateAssistant(turn) { it.copy(content = it.content + t) }; turn.activity = null
             }
             "reasoning.delta", "thinking.delta" -> {
                 val t = str(e, "text") ?: return
-                ensureAssistant(); updateAssistant { it.copy(reasoning = it.reasoning + t) }
+                ensureAssistant(turn); updateAssistant(turn) { it.copy(reasoning = it.reasoning + t) }
             }
             "tool.start" -> {
                 val name = str(e, "name") ?: str(e, "tool") ?: "outil"
                 val detail = str(e, "context") ?: str(e, "preview") ?: ""
-                ensureAssistant()
+                ensureAssistant(turn)
                 val id = toolId(e) ?: "$name-${System.nanoTime()}"
-                updateAssistant { m -> m.copy(tools = m.tools.filterNot { it.id == id } + ToolStep(id, name, detail.take(200))) }
-                _activity.value = "$name…"
+                updateAssistant(turn) { m -> m.copy(tools = m.tools.filterNot { it.id == id } + ToolStep(id, name, detail.take(200))) }
+                turn.activity = "$name…"
             }
             "tool.progress" -> {
                 val msg = str(e, "message") ?: str(e, "preview")
-                if (msg != null) updateAssistant { m -> m.copy(tools = m.tools.withDetail(toolId(e), str(e, "name"), msg.take(200))) }
-                _activity.value = (str(e, "name") ?: "outil") + (msg?.let { " · ${it.take(60)}" } ?: "")
+                if (msg != null) updateAssistant(turn) { m -> m.copy(tools = m.tools.withDetail(toolId(e), str(e, "name"), msg.take(200))) }
+                turn.activity = (str(e, "name") ?: "outil") + (msg?.let { " · ${it.take(60)}" } ?: "")
             }
             "tool.complete" -> {
                 val failed = str(e, "error") != null || str(e, "status") == "error"
-                updateAssistant { m -> m.copy(tools = m.tools.finish(toolId(e), str(e, "name"), failed, str(e, "summary"))) }
-                _activity.value = "Hermes réfléchit…"
+                updateAssistant(turn) { m -> m.copy(tools = m.tools.finish(toolId(e), str(e, "name"), failed, str(e, "summary"))) }
+                turn.activity = "Hermes réfléchit…"
             }
-            "status.update" -> str(e, "text")?.let { _activity.value = it }
+            "status.update" -> str(e, "text")?.let { turn.activity = it }
             "message.complete" -> {
                 val final = str(e, "text")
                 val err = str(e, "error") ?: str(e, "failure_reason")?.takeIf { str(e, "status") == "error" }
-                ensureAssistant()
-                updateAssistant {
+                ensureAssistant(turn)
+                updateAssistant(turn) {
                     var content = if (!final.isNullOrBlank()) final else it.content
                     if (err != null) content = (content + "\n\n⚠️ $err").trim()
                     it.copy(content = content, reasoning = str(e, "reasoning") ?: it.reasoning, error = err != null && content.startsWith("⚠️"))
                 }
-                finishWebTurn()
+                finishWebTurn(turn)
             }
             "error" -> {
-                ensureAssistant()
-                updateAssistant { it.copy(content = (it.content + "\n\n⚠️ " + (str(e, "message") ?: "Erreur")).trim(), error = it.content.isBlank()) }
-                finishWebTurn()
+                ensureAssistant(turn)
+                updateAssistant(turn) { it.copy(content = (it.content + "\n\n⚠️ " + (str(e, "message") ?: "Erreur")).trim(), error = it.content.isBlank()) }
+                finishWebTurn(turn)
             }
             "approval.request", "clarify.request" -> {
-                backend.canonicalPrompt(e.type, sid, e.payload, e.executionGeneration ?: executionGeneration)?.let { p ->
-                    _prompts.update { l -> if (l.any { it.key == p.key }) l else l + p }
+                backend.canonicalPrompt(e.type, sid, e.payload, e.executionGeneration ?: turn.generation)?.let { p ->
+                    turn.updatePrompts { l -> if (l.any { it.key == p.key }) l else l + p }
                 }
             }
             "approval.cancelled" -> {
                 val ids = (e.payload["request_ids"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-                _prompts.update { l -> l.filterNot { it.key in ids || (ids.isEmpty() && it.kind == InteractivePrompt.Kind.APPROVAL) } }
+                turn.updatePrompts { l -> l.filterNot { it.key in ids || (ids.isEmpty() && it.kind == InteractivePrompt.Kind.APPROVAL) } }
             }
-            "request.cancel" -> str(e, "id")?.let { id -> _prompts.update { l -> l.filterNot { it.key == id } } }
-            "session.title" -> str(e, "title")?.let { t -> _current.update { it?.copy(title = t) } }
-            else -> if (e.type.endsWith(".settled")) str(e, "prompt_id")?.let { id -> _prompts.update { l -> l.filterNot { it.key == id } } }
+            "request.cancel" -> str(e, "id")?.let { id -> turn.updatePrompts { l -> l.filterNot { it.key == id } } }
+            "session.title" -> str(e, "title")?.let { t -> turn.updateConv { it?.copy(title = t) } }
+            else -> if (e.type.endsWith(".settled")) str(e, "prompt_id")?.let { id -> turn.updatePrompts { l -> l.filterNot { it.key == id } } }
         }
     }
 
@@ -522,7 +646,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun startNotificationWatchers() {
         // Service au premier plan pendant un tour : garde la connexion téléphone verrouillé.
         viewModelScope.launch {
-            combine(_streaming, _prompts) { s, p -> s || p.isNotEmpty() }.distinctUntilChanged().collect { busy ->
+            combine(_streaming, _prompts, _bgBusy) { s, p, b -> s || p.isNotEmpty() || b.working.isNotEmpty() || b.waiting.isNotEmpty() }.distinctUntilChanged().collect { busy ->
                 if (busy) WorkService.start(app, activeProfile.value?.name ?: "Hermes") else WorkService.stop(app)
             }
         }
@@ -545,16 +669,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun finishWebTurn() {
-        if (_streaming.value) webAssistantId?.let { id -> notifyReply(_current.value?.messages?.firstOrNull { it.id == id }) }
+    private fun finishWebTurn(t: Turn = fg) {
+        if (t is BgTurn) {
+            // Tour terminé pendant qu'on regardait ailleurs : on prévient, l'historique serveur fait foi.
+            val m = t.assistantId?.let { id -> t.conv?.messages?.firstOrNull { it.id == id } }
+            val name = profiles.value.firstOrNull { it.id == t.profileId }?.name ?: "Hermes"
+            if (app.foreground) _toast.value = "$name a terminé : « ${t.conv?.title ?: "conversation"} »"
+            else if (m != null && (m.content.isNotBlank() || m.error)) Notifier.reply(app, name, m.content, m.error)
+            bg.remove(t.sessionId)
+            publishBg()
+            activeProfile.value?.takeIf { it.id == t.profileId && it.isWeb }?.let { p -> viewModelScope.launch { delay(800); refreshRemoteList(backendFor(p), quiet = true) } }
+            return
+        }
+        if (t.streaming) t.assistantId?.let { id -> notifyReply(t.conv?.messages?.firstOrNull { it.id == id }) }
         // La conversation vient de bouger : l'historique est relu (nouvelle session, titre, ordre).
         activeProfile.value?.takeIf { it.isWeb }?.let { p -> viewModelScope.launch { delay(800); refreshRemoteList(backendFor(p), quiet = true) } }
-        _streaming.value = false
-        _activity.value = null
-        webAssistantId?.let { id -> _current.update { c -> c?.copy(messages = c.messages.map { if (it.id == id) it.copy(tools = it.tools.settle()) else it }) } }
-        webAssistantId = null
+        t.streaming = false
+        t.activity = null
+        t.assistantId?.let { id -> t.updateConv { c -> c?.copy(messages = c.messages.map { if (it.id == id) it.copy(tools = it.tools.settle()) else it }) } }
+        t.assistantId = null
         // Une réponse vide (ex. interruption) ne laisse pas de bulle vide.
-        _current.update { c -> c?.copy(messages = c.messages.filterNot { it.role == Role.ASSISTANT && it.content.isBlank() && it.reasoning.isBlank() && it.tools.isEmpty() }) }
+        t.updateConv { c -> c?.copy(messages = c.messages.filterNot { it.role == Role.ASSISTANT && it.content.isBlank() && it.reasoning.isBlank() && it.tools.isEmpty() }) }
     }
 
     /** Après une coupure : nouveau ticket, reprise de la session et resynchronisation du transcript — sans renvoyer de prompt. */
@@ -604,7 +739,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (p == null) { _conversations.value = emptyList(); _current.value = null; return }
         if (p.isWeb) {
             _webState.value = web[p.id]?.backend?.client?.state?.value ?: WebState.Disconnected
-            if (_current.value?.profileId != p.id || selectLatest) newWebConversation(p)
+            if (_current.value?.profileId != p.id || selectLatest) {
+                val parked = bg.values.lastOrNull { it.profileId == p.id }
+                if (parked == null || !restoreTurn(parked)) newWebConversation(p)
+            }
             _conversations.value = emptyList()
             if (localNetworkOk(p, null)) connectWeb(p, quiet = false)
             return
@@ -746,6 +884,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         detach()
         if (!c.remote) { _current.value = c; return }
         val p = activeProfile.value ?: return
+        bgFor(c.copy(profileId = p.id))?.let { if (restoreTurn(it)) return }
         if (!localNetworkOk(p) { openConversation(c) }) return
         if (!tailscaleOk(p)) return
         _current.value = c.copy(messages = emptyList())
@@ -1099,6 +1238,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Quitte la conversation affichée (le tour continue côté serveur web). */
     private fun detach() {
+        parkForeground()
         streamJob?.cancel()
         streamJob = null
         if (activeProfile.value?.isWeb == true) {

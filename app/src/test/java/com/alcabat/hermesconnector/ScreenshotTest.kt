@@ -84,6 +84,9 @@ class ScreenshotTest {
                             onNew = {}, onRefresh = {}, onOpen = {}, onRename = {}, onDelete = {},
                             onSelectProfile = {}, onAddAgent = {}, onEditAgent = {}, onManageProfiles = {},
                             startOnAll = all,
+                            busy = com.alcabat.hermesconnector.ui.ChatViewModel.Busy(
+                                sessions = setOf(convs[0].id), working = setOf(agents[0].id), waiting = setOf(agents[3].id),
+                            ),
                         )
                     }
                 }

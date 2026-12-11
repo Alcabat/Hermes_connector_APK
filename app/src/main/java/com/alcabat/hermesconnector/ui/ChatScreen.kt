@@ -208,6 +208,7 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
     val activity by vm.activity.collectAsState()
     val pending by vm.pending.collectAsState()
     val voice by vm.voice.collectAsState()
+    val busy by vm.busy.collectAsState()
     val appCtx = LocalContext.current
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.showToast("Micro autorisé : maintenez le bouton pour enregistrer")
@@ -257,6 +258,7 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                     },
                     onEditAgent = { vm.navigate(Screen.EditProfile(it, false)); scope.launch { drawer.close() } },
                     onManageProfiles = { vm.navigate(Screen.Profiles); scope.launch { drawer.close() } },
+                    busy = busy,
                 )
             }
         },
@@ -459,7 +461,7 @@ internal fun Sidebar(
     onRename: (Conversation) -> Unit, onDelete: (Conversation) -> Unit,
     onSelectProfile: (String) -> Unit, onAddAgent: (Profile) -> Unit,
     onEditAgent: (Profile) -> Unit, onManageProfiles: () -> Unit,
-    startOnAll: Boolean = false,
+    startOnAll: Boolean = false, busy: ChatViewModel.Busy = ChatViewModel.Busy(),
 ) {
     // Deux pages : l'accueil (3 dernières conversations par agent) et la liste complète,
     // qui glisse de la droite vers la gauche.
@@ -475,7 +477,7 @@ internal fun Sidebar(
     ) { showAll ->
         if (showAll && profile != null) {
             AllConversations(
-                profile, conversations, currentId, isWeb,
+                profile, conversations, currentId, isWeb, busy,
                 onBack = { all = false }, onNew = onNew, onRefresh = onRefresh,
                 onOpen = { onOpen(it); all = false }, onRename = onRename, onDelete = onDelete,
             )
@@ -483,7 +485,7 @@ internal fun Sidebar(
             SidebarMain(
                 profile, profiles, conversations, currentId, isWeb, status, streaming,
                 onNew, onRefresh, onOpen, onRename, onDelete, onSelectProfile, onAddAgent, onEditAgent, onManageProfiles,
-                onShowAll = { all = true },
+                onShowAll = { all = true }, busy = busy,
             )
         }
     }
@@ -492,7 +494,7 @@ internal fun Sidebar(
 /** Page « toutes les conversations » de l'agent actif. */
 @Composable
 private fun AllConversations(
-    profile: Profile, conversations: List<Conversation>, currentId: String?, isWeb: Boolean,
+    profile: Profile, conversations: List<Conversation>, currentId: String?, isWeb: Boolean, busy: ChatViewModel.Busy,
     onBack: () -> Unit, onNew: () -> Unit, onRefresh: () -> Unit, onOpen: (Conversation) -> Unit,
     onRename: (Conversation) -> Unit, onDelete: (Conversation) -> Unit,
 ) {
@@ -556,7 +558,7 @@ private fun AllConversations(
                     }
                 }
                 item(key = c.id) {
-                    SessionRow(c, c.id == currentId, onOpen = { onOpen(c) }, onRename = { onRename(c) }, onDelete = { onDelete(c) })
+                    SessionRow(c, c.id == currentId, busy.has(c), onOpen = { onOpen(c) }, onRename = { onRename(c) }, onDelete = { onDelete(c) })
                 }
             }
         }
@@ -588,7 +590,7 @@ private fun SidebarMain(
     onRename: (Conversation) -> Unit, onDelete: (Conversation) -> Unit,
     onSelectProfile: (String) -> Unit, onAddAgent: (Profile) -> Unit,
     onEditAgent: (Profile) -> Unit, onManageProfiles: () -> Unit,
-    onShowAll: () -> Unit,
+    onShowAll: () -> Unit, busy: ChatViewModel.Busy = ChatViewModel.Busy(),
 ) {
     val colors = Hermes.colors
     var query by rememberSaveable { mutableStateOf("") }
@@ -671,7 +673,7 @@ private fun SidebarMain(
                     val active = a.id == profile?.id
                     item(key = "agent-${a.id}") {
                         Box(Modifier.fillMaxWidth().background(colors.fill).padding(horizontal = 8.dp, vertical = 4.dp)) {
-                            AgentCard(a, active, working = active && streaming, onClick = { onSelectProfile(a.id) }, onEdit = { onEditAgent(a) })
+                            AgentCard(a, active, working = a.id in busy.working || (active && streaming), waiting = a.id in busy.waiting, onClick = { onSelectProfile(a.id) }, onEdit = { onEditAgent(a) })
                         }
                     }
                     if (active) {
@@ -686,7 +688,7 @@ private fun SidebarMain(
                         }
                         items(if (query.isBlank()) filtered.take(3) else filtered, key = { "c-" + it.id }) { c ->
                             Box(Modifier.fillMaxWidth().background(colors.fill).padding(horizontal = 8.dp)) {
-                                SessionRow(c, c.id == currentId, onOpen = { onOpen(c) }, onRename = { onRename(c) }, onDelete = { onDelete(c) })
+                                SessionRow(c, c.id == currentId, busy.has(c), onOpen = { onOpen(c) }, onRename = { onRename(c) }, onDelete = { onDelete(c) })
                             }
                         }
                         if (query.isBlank() && filtered.size > 3) {
@@ -720,7 +722,7 @@ private fun SidebarMain(
 private fun shortStatus(s: Status) = s.label.substringBefore(" ·")
 
 @Composable
-private fun AgentCard(p: Profile, active: Boolean, working: Boolean, onClick: () -> Unit, onEdit: () -> Unit) {
+private fun AgentCard(p: Profile, active: Boolean, working: Boolean, waiting: Boolean = false, onClick: () -> Unit, onEdit: () -> Unit) {
     val colors = Hermes.colors
     val shape = RoundedCornerShape(10.dp)
     Row(
@@ -734,11 +736,18 @@ private fun AgentCard(p: Profile, active: Boolean, working: Boolean, onClick: ()
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(p.name, style = MaterialTheme.typography.titleSmall, color = if (active) Color.White else MaterialTheme.colorScheme.onSurface, maxLines = 1)
-            if (working) {
+            if (waiting) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = Color.White)
+                    Icon(Icons.Default.Shield, null, tint = colors.warning, modifier = Modifier.size(12.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("1 en cours", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.85f))
+                    Text("Attend votre réponse", style = MaterialTheme.typography.labelMedium, color = colors.warning)
+                }
+            } else if (working) {
+                val ink = if (active) Color.White else colors.brandInk
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = ink)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Au travail…", style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = 0.85f))
                 }
             } else {
                 Text(
@@ -757,7 +766,7 @@ private fun AgentCard(p: Profile, active: Boolean, working: Boolean, onClick: ()
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SessionRow(c: Conversation, selected: Boolean, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
+private fun SessionRow(c: Conversation, selected: Boolean, busy: Boolean = false, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     val colors = Hermes.colors
     var menu by remember { mutableStateOf(false) }
     Box {
@@ -775,7 +784,8 @@ private fun SessionRow(c: Conversation, selected: Boolean, onOpen: () -> Unit, o
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
-            Text(ago(c.updatedAt), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+            if (busy) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = colors.brandInk)
+            else Text(ago(c.updatedAt), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = colors.card) {
             DropdownMenuItem(text = { Text("Renommer") }, onClick = { menu = false; onRename() })
@@ -1329,3 +1339,5 @@ fun PortalButton(label: String, primary: Boolean, enabled: Boolean = true, onCli
             .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp),
     )
 }
+
+private fun ChatViewModel.Busy.has(c: Conversation) = c.id in sessions || (c.serverSessionId != null && c.serverSessionId in sessions)
