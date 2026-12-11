@@ -214,6 +214,30 @@ class HermesWebClient(
         throw lastError ?: HermesWebException("Téléchargement impossible : $path")
     }
 
+    /**
+     * GET JSON authentifié (cookie de session) sur une route REST du dashboard, ex. `api/profiles`.
+     * Reconnexion automatique une fois si la session a expiré. Retourne null si la route n'existe pas (404).
+     */
+    suspend fun getJson(path: String, query: Map<String, String> = emptyMap()): JsonObject? = withContext(Dispatchers.IO) {
+        if (!loggedIn) login()
+        val u = base.newBuilder().addPathSegments(path.trimStart('/')).apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
+        fun call(): Pair<Int, JsonObject?> = http.newCall(Request.Builder().url(u).header("Origin", origin).get().build()).execute().use { r ->
+            r.code to (if (r.isSuccessful) r.jsonBody() else null)
+        }
+        try {
+            var (code, body) = call()
+            if (code == 401) { loggedIn = false; login(); call().also { code = it.first; body = it.second } }
+            when {
+                code == 404 -> null
+                code == 403 -> throw HermesWebException("Accès refusé par le serveur ($path).", 403)
+                code !in 200..299 -> throw HermesWebException("Erreur serveur sur $path (HTTP $code).", code)
+                else -> body ?: throw HermesWebException("Réponse illisible ($path).")
+            }
+        } catch (e: IOException) {
+            throw HermesWebException("Erreur réseau — " + NetErrors.describe(e))
+        }
+    }
+
     private sealed interface FileFetch {
         class Ok(val mime: String, val bytes: ByteArray) : FileFetch
         class Next(val error: HermesWebException) : FileFetch

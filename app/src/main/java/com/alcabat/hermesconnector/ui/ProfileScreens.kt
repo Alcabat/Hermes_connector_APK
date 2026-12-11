@@ -2,7 +2,12 @@ package com.alcabat.hermesconnector.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.Checkbox
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -206,6 +211,12 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    p.hermesProfile, { p = p.copy(hermesProfile = it.trim()) },
+                    label = { Text("Agent (profil Hermes, optionnel)") },
+                    supportingText = { Text("Vide = agent par défaut du serveur. Ou utilisez « Récupérer les agents » plus bas.") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
                 if (p.baseUrl.startsWith("http://") && p.connectionMode == ConnectionMode.DIRECT) {
                     Text(
                         "⚠️ HTTP non chiffré : identifiants et messages circulent en clair. Utilisez HTTPS, ou activez WireGuard ci-dessous.",
@@ -306,6 +317,8 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
                 )
             }
 
+            if (p.serverType == ServerType.WEB) AgentImportSection(vm, p, isNew)
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = { vm.testConnection(p) }, enabled = !testing) { Text("Tester la connexion") }
                 if (testing) { Spacer(Modifier.size(12.dp)); CircularProgressIndicator(Modifier.size(24.dp)) }
@@ -392,5 +405,60 @@ private fun StatusLine(ok: Boolean, text: String, warnOnly: Boolean = false) {
         )
         Spacer(Modifier.size(8.dp))
         Text(text, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** Liste les agents visibles avec l'identifiant saisi et crée un profil par agent coché. */
+@Composable
+private fun AgentImportSection(vm: ChatViewModel, p: Profile, isNew: Boolean) {
+    val state by vm.agentImport.collectAsState()
+    DisposableEffect(Unit) { onDispose { vm.clearAgentImport() } }
+    var picked by remember(state?.agents) {
+        mutableStateOf(state?.agents.orEmpty().filterNot { vm.agentAlreadyAdded(p, it) }.map { it.name }.toSet())
+    }
+    Text("Agents du serveur", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Se connecte avec cet identifiant et propose d'ajouter d'un coup les agents créés sur le serveur " +
+            "(un profil par agent, mêmes adresse, identifiants et connexion).",
+        style = MaterialTheme.typography.bodySmall, color = Hermes.colors.textTertiary,
+    )
+    val s = state
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(
+            onClick = { vm.fetchAgents(p) },
+            enabled = s?.loading != true && p.baseUrl.isNotBlank() && p.username.isNotBlank() && p.password.isNotBlank(),
+        ) {
+            Icon(Icons.Default.Download, null); Spacer(Modifier.size(8.dp)); Text("Récupérer les agents")
+        }
+        if (s?.loading == true) { Spacer(Modifier.size(12.dp)); CircularProgressIndicator(Modifier.size(24.dp)) }
+    }
+    s?.error?.let { Text("❌ $it", style = MaterialTheme.typography.bodyMedium) }
+    if (s != null && s.agents.isNotEmpty()) {
+        Card(colors = CardDefaults.cardColors(containerColor = Hermes.colors.card)) {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                s.agents.forEach { a ->
+                    val added = vm.agentAlreadyAdded(p, a)
+                    Row(
+                        Modifier.fillMaxWidth().clickable(enabled = !added) {
+                            picked = if (a.name in picked) picked - a.name else picked + a.name
+                        }.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Avatar(a.displayName, 32.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(a.displayName + if (a.isDefault) " · par défaut" else "", style = MaterialTheme.typography.bodyLarge)
+                            val sub = if (added) "Déjà ajouté" else a.description.ifBlank { a.name }
+                            Text(sub, style = MaterialTheme.typography.bodySmall, color = Hermes.colors.textTertiary, maxLines = 2)
+                        }
+                        Checkbox(checked = added || a.name in picked, onCheckedChange = null, enabled = !added)
+                    }
+                }
+            }
+        }
+        val chosen = s.agents.filter { it.name in picked && !vm.agentAlreadyAdded(p, it) }
+        Button(onClick = { vm.importAgents(p, isNew, chosen) }, enabled = chosen.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+            Text(if (chosen.size > 1) "Ajouter ${chosen.size} agents" else "Ajouter l'agent")
+        }
     }
 }

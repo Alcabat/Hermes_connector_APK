@@ -99,6 +99,18 @@ Par défaut, l'appli envoie l'historique local complet (comportement OpenAI stan
 « Continuité de session côté serveur » envoie `X-Hermes-Session-Id` : Hermes reprend alors
 l'historique depuis sa base de sessions et seul le dernier message est transmis.
 
+## Plusieurs agents sur un même serveur
+
+Un serveur web Hermes peut héberger plusieurs agents (profils Hermes). Dans l'éditeur de profil
+(type « Hermes Web »), renseignez adresse, identifiant et mot de passe puis touchez
+**Récupérer les agents** : l'app lit `GET /api/profiles` et propose d'ajouter d'un coup les agents
+cochés (un profil par agent, mêmes adresse / identifiants / mode de connexion). Le champ
+**Agent** d'un profil peut aussi être saisi à la main ; vide = agent par défaut du serveur.
+
+Chaque appel de session porte alors le champ `profile` (routage utilisé par Hermes Desktop) et
+l'historique est lu via `GET /api/profiles/sessions` (trié par dernière activité). Un serveur
+lancé en mode isolé ne montre que l'agent de l'identifiant ; un agent inconnu répond `4064`.
+
 ## Accès distant via Tailscale
 
 Mode de connexion **Tailscale** (en plus de *Direct* et *WireGuard intégré*) : l'appli s'appuie sur

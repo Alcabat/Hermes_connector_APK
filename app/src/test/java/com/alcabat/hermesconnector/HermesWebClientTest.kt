@@ -60,6 +60,16 @@ class FakeHermes(private val canonical: Boolean, private val closeAfterOpen: Boo
             path.startsWith("/api/files/read") -> if (request.requestUrl?.queryParameter("path") == "/tmp/chart.png")
                 MockResponse().setHeader("Content-Type", "application/json").setBody("{\"data_url\":\"data:image/png;base64,iVBORw==\"}")
                 else MockResponse().setResponseCode(404)
+            path == "/api/profiles" -> if (authed) MockResponse().setBody(
+                """{"profiles":[{"name":"default","is_default":true,"display_name":"Hermes"},{"name":"compta","is_default":false,"display_name":null,"bot_title":"Comptable","description":"Factures"}]}"""
+            ) else MockResponse().setResponseCode(401)
+            path.startsWith("/api/profiles/sessions") -> when {
+                !authed -> MockResponse().setResponseCode(401)
+                request.requestUrl?.queryParameter("profile") != "compta" -> MockResponse().setResponseCode(404)
+                else -> MockResponse().setBody(
+                    """{"sessions":[{"id":"r2","title":"Récente","started_at":1700000000,"last_active":1700009000,"message_count":4,"profile":"compta"},{"id":"r1","title":"","preview":"Ancienne question","started_at":1700005000,"last_active":1700006000,"message_count":2,"profile":"compta"}],"total":2}"""
+                )
+            }
             path == "/api/auth/me" -> if (authed) MockResponse().setBody("""{"user":"u"}""") else MockResponse().setResponseCode(401)
             path == "/api/auth/ws-ticket" -> if (authed) {
                 val t = "t" + tickets.size
@@ -192,6 +202,31 @@ class HermesWebClientTest {
 
         assertTrue(fake.origins.all { it == client.origin })
         j1.cancel(); j2.cancel()
+        client.close(logout = true)
+    }
+
+    @Test fun agentsAndProfileRouting() = runBlocking {
+        start(canonical = true)
+        val client = HermesWebClient(server.url("/").toString(), "u", "p")
+        val agents = HermesWebBackend(client).listAgents()!!
+        assertEquals(listOf("default", "compta"), agents.map { it.name })
+        assertEquals("Comptable", agents[1].displayName)
+        assertTrue(agents[0].isDefault)
+
+        val backend = HermesWebBackend(client, "compta")
+        // Liste REST : ordre serveur (dernière activité), titre de repli = aperçu.
+        val list = backend.listSessions()
+        assertEquals(listOf("r2", "r1"), list.map { it.id })
+        assertEquals(1_700_009_000_000L, list[0].lastActive)
+        assertEquals("Ancienne question", list[1].title)
+        // Les méthodes de session portent l'agent visé.
+        backend.create()
+        assertEquals("compta", call("session.create")["profile"]!!.jsonPrimitive.content)
+        // Agent par défaut : aucun champ profile, liste RPC avec picker.
+        HermesWebBackend(client).listSessions()
+        val rpcList = call("session.list")
+        assertFalse(rpcList.containsKey("profile"))
+        assertEquals("true", rpcList["picker"]!!.jsonPrimitive.content)
         client.close(logout = true)
     }
 

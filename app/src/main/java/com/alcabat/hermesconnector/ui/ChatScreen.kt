@@ -193,6 +193,8 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
     val status = connectionStatus(profile, webState, vpn, tailscaleUp)
 
     val drawer = rememberDrawerState(DrawerValue.Closed)
+    // Ouvrir le panneau relit l'historique (titres, nouvelles conversations, ordre d'activité).
+    LaunchedEffect(drawer.targetValue) { if (drawer.targetValue == DrawerValue.Open) vm.refreshConversations(quiet = true) }
     val scope = rememberCoroutineScope()
     var input by rememberSaveable { mutableStateOf("") }
     var renaming by remember { mutableStateOf<Conversation?>(null) }
@@ -460,7 +462,6 @@ private fun AllConversations(
     val colors = Hermes.colors
     var query by rememberSaveable { mutableStateOf("") }
     val list = conversations.filter { query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) }
-        .sortedByDescending { it.updatedAt }
     Column(Modifier.fillMaxSize().background(colors.sidebar)) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = colors.textSecondary) }
@@ -609,7 +610,6 @@ private fun SidebarMain(
             }
         }
         val filtered = conversations.filter { query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) }
-            .sortedByDescending { it.updatedAt }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
             groups.forEach { (key, agents) ->
                 val isActive = key == activeKey

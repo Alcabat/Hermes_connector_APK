@@ -15,7 +15,10 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.util.UUID
 
-data class RemoteSession(val id: String, val title: String, val preview: String, val startedAt: Long, val messageCount: Int)
+data class RemoteSession(val id: String, val title: String, val preview: String, val startedAt: Long, val messageCount: Int, val lastActive: Long = startedAt)
+
+/** Agent (profil Hermes) servi par le serveur web : `GET /api/profiles`. */
+data class RemoteAgent(val name: String, val displayName: String, val description: String, val isDefault: Boolean)
 
 /** Session ouverte : identifiant vivant + identité d'exécution (canonical). */
 data class OpenedSession(
@@ -51,17 +54,67 @@ data class InteractivePrompt(
 /**
  * Opérations de haut niveau sur le serveur web Hermes, avec bascule explicite entre le contrat
  * legacy (`RpcMethods`) et canonical (`CanonicalRpcMethods`) selon `gateway.ready`.
- * Aucun champ non déclaré n'est envoyé ; aucun sélecteur de profil n'est transmis (profil imposé
- * côté serveur), ni modèle / outils / clés.
+ * Aucun champ non déclaré n'est envoyé (ni modèle / outils / clés). Si un agent est nommé, il est
+ * transmis dans le champ `profile` des méthodes de session ; sinon c'est l'agent par défaut du serveur.
  */
-class HermesWebBackend(val client: HermesWebClient) {
+class HermesWebBackend(val client: HermesWebClient, private val profile: String? = null) {
     private val canonical get() = client.isCanonical
+    private val agent = profile?.trim()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Appel RPC routé vers l'agent du profil : le serveur accepte un champ `profile` sur les
+     * méthodes de session (routage « host-scoped » de Hermes Desktop). clarify.respond n'en a pas.
+     */
+    private suspend fun call(method: String, params: JsonObject, timeoutMs: Long? = null): JsonElement {
+        val routed = if (agent != null && method != "clarify.respond" && "profile" !in params) JsonObject(params + ("profile" to JsonPrimitive(agent))) else params
+        return if (timeoutMs != null) client.request(method, routed, timeoutMs = timeoutMs) else client.request(method, routed)
+    }
+
+    /** Agents visibles avec ces identifiants (null si le serveur n'expose pas la liste). */
+    suspend fun listAgents(): List<RemoteAgent>? {
+        val res = client.getJson("api/profiles") ?: return null
+        return (res["profiles"] as? JsonArray).orEmpty().mapNotNull { r ->
+            val o = r as? JsonObject ?: return@mapNotNull null
+            val name = o.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            RemoteAgent(
+                name = name,
+                displayName = o.str("display_name")?.takeIf { it.isNotBlank() } ?: o.str("bot_title")?.takeIf { it.isNotBlank() } ?: name,
+                description = o.str("description").orEmpty(),
+                isDefault = (o["is_default"] as? JsonPrimitive)?.booleanOrNull == true,
+            )
+        }
+    }
+
+    private fun seconds(v: Double?) = v?.let { if (it < 1e12) (it * 1000).toLong() else it.toLong() }
+
+    /** Liste REST du dashboard (triée par dernière activité, avec `last_active`). */
+    private suspend fun listSessionsRest(name: String, limit: Int): List<RemoteSession>? {
+        val res = runCatching {
+            client.getJson("api/profiles/sessions", mapOf("profile" to name, "limit" to "$limit", "order" to "recent", "exclude_sources" to "cron"))
+        }.getOrNull() ?: return null
+        val rows = res["sessions"] as? JsonArray ?: return null
+        return rows.mapNotNull { r ->
+            val o = r as? JsonObject ?: return@mapNotNull null
+            val id = o.str("id") ?: o.str("session_id") ?: return@mapNotNull null
+            val started = seconds(o.num("started_at")) ?: 0L
+            RemoteSession(
+                id = id,
+                title = o.str("title")?.takeIf { it.isNotBlank() } ?: o.str("preview")?.take(48)?.takeIf { it.isNotBlank() } ?: "Conversation",
+                preview = o.str("preview").orEmpty(),
+                startedAt = started,
+                messageCount = o.num("message_count")?.toInt() ?: 0,
+                lastActive = seconds(o.num("last_active")) ?: started,
+            )
+        }
+    }
 
     suspend fun listSessions(limit: Int = 50): List<RemoteSession> {
+        // Agent nommé : la route REST donne la date de dernière activité ; sinon (ou en échec) RPC.
+        agent?.let { name -> listSessionsRest(name, limit)?.let { return it } }
         client.ensureConnected()
-        val params = if (canonical) buildJsonObject { put("scope", "stored"); put("limit", limit) }
+        val params = if (canonical) buildJsonObject { put("scope", "stored"); put("limit", limit); put("picker", true) }
         else buildJsonObject { put("limit", limit) }
-        val res = client.request("session.list", params) as? JsonObject ?: return emptyList()
+        val res = call("session.list", params) as? JsonObject ?: return emptyList()
         val rows = res["sessions"] as? JsonArray ?: return emptyList()
         return rows.mapNotNull { r ->
             val o = r as? JsonObject ?: return@mapNotNull null
@@ -70,8 +123,9 @@ class HermesWebBackend(val client: HermesWebClient) {
                 id = id,
                 title = o.str("title")?.takeIf { it.isNotBlank() } ?: o.str("root_title") ?: o.str("preview")?.take(48) ?: "Conversation",
                 preview = o.str("preview").orEmpty(),
-                startedAt = o.num("started_at")?.let { if (it < 1e12) (it * 1000).toLong() else it.toLong() } ?: 0L,
+                startedAt = seconds(o.num("started_at")) ?: 0L,
                 messageCount = o.num("message_count")?.toInt() ?: 0,
+                lastActive = seconds(o.num("last_active_at") ?: o.num("last_active") ?: o.num("started_at")) ?: 0L,
             )
         }
     }
@@ -82,14 +136,14 @@ class HermesWebBackend(val client: HermesWebClient) {
             put("request_id", UUID.randomUUID().toString())
             put("source", "gui")
         } else JsonObject(emptyMap())
-        return opened(client.request("session.create", params))
+        return opened(call("session.create", params))
     }
 
     suspend fun resume(sessionId: String): OpenedSession {
         client.ensureConnected()
         val params = if (canonical) buildJsonObject { put("session_id", sessionId); put("omit_messages", false) }
         else buildJsonObject { put("session_id", sessionId) }
-        return opened(client.request("session.resume", params, timeoutMs = 60_000))
+        return opened(call("session.resume", params, timeoutMs = 60_000))
     }
 
     private fun opened(result: JsonElement): OpenedSession {
@@ -119,7 +173,7 @@ class HermesWebBackend(val client: HermesWebClient) {
         client.ensureConnected()
         val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
         if (mime.startsWith("image/")) {
-            val res = client.request("image.attach_bytes", buildJsonObject {
+            val res = call("image.attach_bytes", buildJsonObject {
                 put("session_id", sessionId); put("content_base64", b64); put("filename", name)
             }, timeoutMs = 120_000) as? JsonObject ?: throw HermesWebException("Réponse image.attach_bytes invalide")
             if ((res["attached"] as? JsonPrimitive)?.booleanOrNull == false) {
@@ -130,7 +184,7 @@ class HermesWebBackend(val client: HermesWebClient) {
         if (canonical) {
             throw HermesWebException("Ce serveur (contrat canonical) n'accepte que les images en pièce jointe.")
         }
-        val res = client.request("file.attach", buildJsonObject {
+        val res = call("file.attach", buildJsonObject {
             put("session_id", sessionId); put("data_url", "data:$mime;base64,$b64"); put("name", name)
         }, timeoutMs = 120_000) as? JsonObject ?: throw HermesWebException("Réponse file.attach invalide")
         if ((res["attached"] as? JsonPrimitive)?.booleanOrNull == false) throw HermesWebException("Fichier refusé par le serveur")
@@ -154,7 +208,7 @@ class HermesWebBackend(val client: HermesWebClient) {
                 atts.forEach { a -> add(buildJsonObject { put("path", a.canonicalPath!!); put("mime", a.mime ?: "image/png") }) }
             })
         } else buildJsonObject { put("session_id", sessionId); put("text", fullText) }
-        return client.request("prompt.submit", params) as? JsonObject
+        return call("prompt.submit", params) as? JsonObject
     }
 
     suspend fun interrupt(sessionId: String, generation: Long?) {
@@ -162,21 +216,21 @@ class HermesWebBackend(val client: HermesWebClient) {
             if (generation == null) throw HermesWebException("Identité d'exécution inconnue : reconnectez-vous avant d'arrêter.")
             buildJsonObject { put("session_id", sessionId); put("execution_generation", generation) }
         } else buildJsonObject { put("session_id", sessionId) }
-        client.request("session.interrupt", params, timeoutMs = 30_000)
+        call("session.interrupt", params, timeoutMs = 30_000)
     }
 
     /** Renommer (contrat legacy uniquement). */
     suspend fun rename(sessionId: String, title: String) {
         client.ensureConnected()
         if (canonical) throw HermesWebException("Renommage non pris en charge par ce serveur.")
-        client.request("session.title", buildJsonObject { put("session_id", sessionId); put("title", title) })
+        call("session.title", buildJsonObject { put("session_id", sessionId); put("title", title) })
     }
 
     /** Supprimer une session stockée (contrat legacy uniquement ; refusé si elle est active). */
     suspend fun delete(sessionId: String) {
         client.ensureConnected()
         if (canonical) throw HermesWebException("Suppression non prise en charge par ce serveur.")
-        client.request("session.delete", buildJsonObject { put("session_id", sessionId) })
+        call("session.delete", buildJsonObject { put("session_id", sessionId) })
     }
 
     /** Réponse à une approbation ou clarification. [answers] : qid → réponse. */
@@ -193,10 +247,10 @@ class HermesWebBackend(val client: HermesWebClient) {
         }
         val gen = prompt.executionGeneration ?: throw HermesWebException("Demande périmée : reconnectez-vous avant de répondre.")
         when (prompt.kind) {
-            InteractivePrompt.Kind.APPROVAL -> client.request("approval.respond", buildJsonObject {
+            InteractivePrompt.Kind.APPROVAL -> call("approval.respond", buildJsonObject {
                 put("session_id", prompt.sessionId); put("execution_generation", gen); put("prompt_id", prompt.key); put("choice", choice ?: "deny")
             }, timeoutMs = 300_000)
-            InteractivePrompt.Kind.CLARIFY -> client.request("clarify.respond", buildJsonObject {
+            InteractivePrompt.Kind.CLARIFY -> call("clarify.respond", buildJsonObject {
                 put("session_id", prompt.sessionId); put("execution_generation", gen); put("prompt_id", prompt.key)
                 put("answer", answers.values.firstOrNull().orEmpty())
             }, timeoutMs = 300_000)

@@ -18,6 +18,7 @@ import com.alcabat.hermesconnector.data.ToolStep
 import com.alcabat.hermesconnector.net.ConnectionTest
 import com.alcabat.hermesconnector.net.GatewayEvent
 import com.alcabat.hermesconnector.net.HermesWebBackend
+import com.alcabat.hermesconnector.net.RemoteAgent
 import com.alcabat.hermesconnector.net.HermesWebClient
 import com.alcabat.hermesconnector.net.HermesWebException
 import com.alcabat.hermesconnector.net.InteractivePrompt
@@ -307,7 +308,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val canonical = c.isCanonical
             val ready = c.readyReceived
             // Un vrai appel RPC, puis une courte attente : vérifie que le serveur garde la socket ouverte.
-            val list = runCatching { HermesWebBackend(c).listSessions(200).size }
+            val list = runCatching { HermesWebBackend(c, p.hermesProfile).listSessions(200).size }
             delay(3000)
             val stillOpen = c.state.value is WebState.Connected
             val ok = list.isSuccess && stillOpen
@@ -364,12 +365,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- Serveur web ----------
-    private fun fingerprint(p: Profile) = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString()).joinToString("|")
+    private fun fingerprint(p: Profile) = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString(), p.hermesProfile.trim()).joinToString("|")
 
     private fun backendFor(p: Profile): HermesWebBackend {
         val fp = fingerprint(p)
         web[p.id]?.let { if (it.fingerprint == fp) return it.backend else closeEntry(it, logout = true) }
-        val backend = HermesWebBackend(HermesWebClient(p.baseUrl, p.username, p.password))
+        val backend = HermesWebBackend(HermesWebClient(p.baseUrl, p.username, p.password), p.hermesProfile)
         val jobs = listOf(
             viewModelScope.launch { backend.client.events.collect { if (activeProfile.value?.id == p.id) onWebEvent(backend, it) } },
             viewModelScope.launch { backend.client.serverRequests.collect { onServerRequest(p.id, backend, it) } },
@@ -545,6 +546,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun finishWebTurn() {
         if (_streaming.value) webAssistantId?.let { id -> notifyReply(_current.value?.messages?.firstOrNull { it.id == id }) }
+        // La conversation vient de bouger : l'historique est relu (nouvelle session, titre, ordre).
+        activeProfile.value?.takeIf { it.isWeb }?.let { p -> viewModelScope.launch { delay(800); refreshRemoteList(backendFor(p), quiet = true) } }
         _streaming.value = false
         _activity.value = null
         webAssistantId?.let { id -> _current.update { c -> c?.copy(messages = c.messages.map { if (it.id == id) it.copy(tools = it.tools.settle()) else it }) } }
@@ -583,14 +586,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun refreshRemoteList(backend: HermesWebBackend) {
+    private suspend fun refreshRemoteList(backend: HermesWebBackend, quiet: Boolean = false) {
         val p = activeProfile.value ?: return
         try {
+            // Ordre du serveur conservé (dernière activité d'abord).
             _conversations.value = backend.listSessions().map {
-                Conversation(id = it.id, profileId = p.id, title = it.title, serverSessionId = it.id, remote = true, updatedAt = it.startedAt)
+                Conversation(id = it.id, profileId = p.id, title = it.title, serverSessionId = it.id, remote = true, updatedAt = it.lastActive)
             }
         } catch (e: HermesWebException) {
-            _toast.value = e.message
+            if (!quiet) _toast.value = e.message
         }
     }
 
@@ -617,9 +621,75 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _current.value = Conversation(profileId = p.id, remote = true)
     }
 
-    fun refreshConversations() {
+    fun refreshConversations(quiet: Boolean = false) {
         val p = activeProfile.value ?: return
-        viewModelScope.launch { if (p.isWeb) refreshRemoteList(backendFor(p)) else reloadConversations(p, selectLatest = false) }
+        if (p.isWeb && !(vpnReady(p) && tailscaleOk(p, prompt = false) && !LocalNetwork.needsPermission(getApplication(), p))) return
+        viewModelScope.launch { if (p.isWeb) refreshRemoteList(backendFor(p), quiet) else reloadConversations(p, selectLatest = false) }
+    }
+
+    // ---------- Import des agents du serveur ----------
+    data class AgentImport(val loading: Boolean = false, val agents: List<RemoteAgent> = emptyList(), val error: String? = null)
+    private val _agentImport = MutableStateFlow<AgentImport?>(null)
+    val agentImport = _agentImport.asStateFlow()
+
+    /** Se connecte avec l'identifiant du profil et liste les agents (profils Hermes) qu'il peut utiliser. */
+    fun fetchAgents(p: Profile) {
+        if (!localNetworkOk(p) { fetchAgents(p) }) return
+        viewModelScope.launch {
+            _agentImport.value = AgentImport(loading = true)
+            if (p.connectionMode == ConnectionMode.TAILSCALE && !tailscaleOk(p, prompt = false)) {
+                _agentImport.value = AgentImport(error = "Tailscale n'est pas connecté."); return@launch
+            }
+            if (p.connectionMode == ConnectionMode.WIREGUARD) {
+                if (wireGuard.permissionIntent() != null) { _needVpnPermission.value = true; _agentImport.value = AgentImport(error = "Autorisez le VPN puis réessayez."); return@launch }
+                if (!wireGuard.connect(p)) { _agentImport.value = AgentImport(error = "Tunnel WireGuard indisponible."); return@launch }
+            }
+            val c = try { HermesWebClient(p.baseUrl, p.username, p.password) } catch (e: HermesWebException) {
+                _agentImport.value = AgentImport(error = e.message); return@launch
+            }
+            try {
+                val agents = HermesWebBackend(c).listAgents()
+                _agentImport.value = when {
+                    agents == null -> AgentImport(error = "Ce serveur ne publie pas la liste des agents (version de Hermes trop ancienne ?).")
+                    agents.isEmpty() -> AgentImport(error = "Aucun agent visible avec cet identifiant.")
+                    else -> AgentImport(agents = agents)
+                }
+            } catch (e: HermesWebException) {
+                _agentImport.value = AgentImport(error = e.message)
+            } finally {
+                c.close(logout = true)
+            }
+        }
+    }
+
+    fun clearAgentImport() { _agentImport.value = null }
+
+    /** Nom d'agent envoyé au serveur : vide pour l'agent par défaut (pas de routage). */
+    private fun RemoteAgent.route() = if (isDefault) "" else name
+
+    fun agentAlreadyAdded(base: Profile, a: RemoteAgent) = profiles.value.any {
+        it.serverType == ServerType.WEB && it.baseUrl.trim().trimEnd('/') == base.baseUrl.trim().trimEnd('/') &&
+            it.username == base.username && it.hermesProfile.trim() == a.route()
+    }
+
+    /** Crée un profil par agent choisi (mêmes adresse, identifiants et mode de connexion). */
+    fun importAgents(base: Profile, isNew: Boolean, chosen: List<RemoteAgent>) {
+        if (chosen.isEmpty()) return
+        var first: String? = null
+        chosen.filterNot { agentAlreadyAdded(base, it) }.forEach { a ->
+            val np = base.copy(
+                id = UUID.randomUUID().toString(), name = a.displayName, serverType = ServerType.WEB,
+                hermesProfile = a.route(), suggestions = base.suggestions,
+            )
+            profilesRepo.upsert(np)
+            if (first == null) first = np.id
+        }
+        _agentImport.value = null
+        first?.let { id ->
+            if (activeProfile.value == null || isNew) selectProfile(id)
+        }
+        _toast.value = "${chosen.size} agent${if (chosen.size > 1) "s" else ""} ajouté${if (chosen.size > 1) "s" else ""}"
+        _screen.value = Screen.Chat
     }
 
     fun newConversation() {
@@ -813,7 +883,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 var sid = liveSessionId
                 if (sid == null) {
                     val stored = _current.value?.serverSessionId
-                    val s = if (stored != null) backend.resume(stored) else backend.create()
+                    val s = if (stored != null) backend.resume(stored) else backend.create().also {
+                        viewModelScope.launch { refreshRemoteList(backend, quiet = true) }
+                    }
                     sid = s.sessionId
                     liveSessionId = sid
                     executionGeneration = s.executionGeneration
