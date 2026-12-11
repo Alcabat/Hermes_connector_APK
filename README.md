@@ -120,6 +120,8 @@ peut donc être demandée pour une IP Tailscale.
 
 ## Interface
 
+![Aperçu](docs/apercu.png)
+
 Thème inspiré de la nouvelle interface Hermes Desktop (skin « Portal ») : canevas marine / gris clair,
 bleu Hermes, polices Mona Sans et Oswald (licence SIL OFL, textes dans `app/src/main/assets/licenses`),
 outils de l'agent repliés en une ligne dépliable, raisonnement en volet, compositeur en carte.
