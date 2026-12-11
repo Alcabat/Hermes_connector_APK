@@ -27,6 +27,8 @@ import com.alcabat.hermesconnector.net.WebState
 import com.alcabat.hermesconnector.util.Files
 import com.alcabat.hermesconnector.util.LocalNetwork
 import com.alcabat.hermesconnector.util.Tailscale
+import com.alcabat.hermesconnector.util.Notifier
+import com.alcabat.hermesconnector.WorkService
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -505,7 +507,44 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---------- Notifications (appli en arrière-plan / téléphone verrouillé) ----------
+    private val notifiedPrompts = mutableSetOf<String>()
+    init { startNotificationWatchers() } // après la déclaration ci-dessus (ordre d'initialisation)
+
+    private fun notifyReply(m: ChatMessage?) {
+        if (app.foreground || m == null) return
+        if (m.content.isBlank() && !m.error) return
+        Notifier.reply(app, activeProfile.value?.name ?: "Hermes", m.content, m.error)
+    }
+
+    private fun startNotificationWatchers() {
+        // Service au premier plan pendant un tour : garde la connexion téléphone verrouillé.
+        viewModelScope.launch {
+            combine(_streaming, _prompts) { s, p -> s || p.isNotEmpty() }.distinctUntilChanged().collect { busy ->
+                if (busy) WorkService.start(app, activeProfile.value?.name ?: "Hermes") else WorkService.stop(app)
+            }
+        }
+        // Nouvelle demande d'autorisation / question → notification si l'appli n'est pas à l'écran.
+        viewModelScope.launch {
+            _prompts.collect { list ->
+                notifiedPrompts.retainAll(list.map { it.key }.toSet())
+                list.filter { it.key !in notifiedPrompts }.forEach { pr ->
+                    notifiedPrompts += pr.key
+                    if (!app.foreground) {
+                        val approval = pr.kind == InteractivePrompt.Kind.APPROVAL
+                        Notifier.approval(
+                            app, activeProfile.value?.name ?: "Hermes",
+                            if (approval) "autorisation requise" else "une question pour vous",
+                            if (approval) listOfNotNull(pr.description, pr.command).joinToString(" — ") else pr.questions.firstOrNull()?.question,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private fun finishWebTurn() {
+        if (_streaming.value) webAssistantId?.let { id -> notifyReply(_current.value?.messages?.firstOrNull { it.id == id }) }
         _streaming.value = false
         _activity.value = null
         webAssistantId?.let { id -> _current.update { c -> c?.copy(messages = c.messages.map { if (it.id == id) it.copy(tools = it.tools.settle()) else it }) } }
@@ -871,6 +910,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 _streaming.value = false
                 _activity.value = null
                 _current.value?.let { persist(it) }
+                if (streamJob?.isCancelled != true) notifyReply(_current.value?.messages?.firstOrNull { it.id == assistantId })
             }
         }
     }
@@ -933,6 +973,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        WorkService.stop(app)
         runCatching { getApplication<Application>().getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback) }
         web.values.forEach { closeEntry(it, logout = false) }
         web.clear()

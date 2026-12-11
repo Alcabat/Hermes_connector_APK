@@ -29,7 +29,11 @@ class ProfileRepository(context: Context) {
                 }
             )
             json.decodeFromJsonElement<List<Profile>>(migrated).map {
-                it.copy(apiKey = SecretBox.decrypt(it.apiKey), password = SecretBox.decrypt(it.password), wireGuardConfig = SecretBox.decrypt(it.wireGuardConfig))
+                it.copy(
+                    apiKey = SecretBox.decrypt(it.apiKey), password = SecretBox.decrypt(it.password), wireGuardConfig = SecretBox.decrypt(it.wireGuardConfig),
+                    // Raccourcis d'exemple de la 1.4.0 (4 tuiles) → nouveaux exemples (3 lignes).
+                    suggestions = if (it.suggestions.size == 4 && it.suggestions[0].label.startsWith("📅")) Suggestion.defaults else it.suggestions,
+                )
             }
         } catch (e: Exception) {
             emptyList()

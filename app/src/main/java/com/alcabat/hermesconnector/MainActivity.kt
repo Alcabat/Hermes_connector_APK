@@ -24,6 +24,7 @@ import com.alcabat.hermesconnector.ui.ProfileEditScreen
 import com.alcabat.hermesconnector.ui.ProfilesScreen
 import com.alcabat.hermesconnector.ui.Screen
 import com.alcabat.hermesconnector.util.Files
+import com.alcabat.hermesconnector.util.Notifier
 
 class MainActivity : ComponentActivity() {
     private val vm: ChatViewModel by viewModels()
@@ -38,6 +39,15 @@ class MainActivity : ComponentActivity() {
                 val screen by vm.screen.collectAsState()
                 val toast by vm.toast.collectAsState()
                 val needVpn by vm.needVpnPermission.collectAsState()
+                // Notifications (Android 13+) : demandées une seule fois, au premier lancement.
+                val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+                LaunchedEffect(Unit) {
+                    val prefs = getSharedPreferences("ui", MODE_PRIVATE)
+                    if (Build.VERSION.SDK_INT >= 33 && !Notifier.permitted(this@MainActivity) && !prefs.getBoolean("notif_asked", false)) {
+                        prefs.edit().putBoolean("notif_asked", true).apply()
+                        notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
                 val needLocal by vm.needLocalNetwork.collectAsState()
                 val localLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
                     vm.onLocalNetworkPermissionResult(ok)
@@ -84,6 +94,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as HermesApp).foreground = true
+        Notifier.clear(this)
+    }
+
+    override fun onStop() {
+        (application as HermesApp).foreground = false
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

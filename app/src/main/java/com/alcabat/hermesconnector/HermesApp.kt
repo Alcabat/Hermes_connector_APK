@@ -15,10 +15,14 @@ class HermesApp : Application() {
         private set
     val client: HermesClient by lazy { HermesClient() }
 
+    /** Vrai quand l'appli est à l'écran (sinon : arrière-plan ou téléphone verrouillé → notifications). */
+    @Volatile var foreground = false
+
     override fun onCreate() {
         super.onCreate()
         profiles = ProfileRepository(this)
         conversations = ConversationRepository(this)
         wireGuard = WireGuardManager(this)
+        com.alcabat.hermesconnector.util.Notifier.init(this)
     }
 }

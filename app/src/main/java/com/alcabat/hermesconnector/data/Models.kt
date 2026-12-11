@@ -114,11 +114,11 @@ data class Conversation(
 @Serializable
 data class Suggestion(val label: String, val prompt: String) {
     companion object {
+        const val MAX = 3
         val defaults = listOf(
-            Suggestion("📅 Résumer mon agenda", "Résume mon agenda d'aujourd'hui et des 7 prochains jours : rendez-vous, conflits éventuels et ce que je dois préparer."),
-            Suggestion("✉️ Mes derniers mails", "Quels sont mes derniers e-mails importants ? Résume-les et signale ceux qui attendent une réponse de ma part."),
-            Suggestion("🔁 Préparer une routine", "Aide-moi à préparer une routine récurrente : pose-moi d'abord les questions utiles (quoi, quand, à quelle fréquence, où m'envoyer le résultat), puis crée-la."),
-            Suggestion("🗂️ Mes fichiers récents", "Liste les fichiers que tu as créés ou modifiés récemment pour moi, avec une ligne de résumé pour chacun."),
+            Suggestion("Résumer mon agenda", "Résume mon agenda d'aujourd'hui et des 7 prochains jours : rendez-vous, conflits éventuels et ce que je dois préparer."),
+            Suggestion("Quels sont mes derniers mails ?", "Quels sont mes derniers e-mails importants ? Résume-les et signale ceux qui attendent une réponse de ma part."),
+            Suggestion("Préparer une routine", "Aide-moi à préparer une routine récurrente : pose-moi d'abord les questions utiles (quoi, quand, à quelle fréquence, où m'envoyer le résultat), puis crée-la."),
         )
     }
 }

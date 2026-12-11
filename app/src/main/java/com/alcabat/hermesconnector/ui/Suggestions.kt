@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -43,8 +45,8 @@ import androidx.compose.ui.unit.dp
 import com.alcabat.hermesconnector.data.Suggestion
 
 /**
- * Grille de raccourcis de l'écran d'accueil : un toucher envoie le prompt,
- * un appui long le modifie, la tuile « + » en ajoute un.
+ * Raccourcis de l'accueil : une ligne de texte chacun (3 au plus). Un toucher envoie le message,
+ * un appui long le modifie.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -55,57 +57,38 @@ fun SuggestionGrid(
 ) {
     val colors = Hermes.colors
     var editing by remember { mutableStateOf<Int?>(null) } // -1 = nouveau
-    val tiles: List<Suggestion?> = suggestions + listOf(null)
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        tiles.chunked(2).forEach { row ->
-            Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { s ->
-                    val shape = RoundedCornerShape(10.dp)
-                    val idx = if (s == null) -1 else suggestions.indexOf(s)
-                    Column(
-                        Modifier.weight(1f).fillMaxHeight().heightIn(min = 76.dp).clip(shape)
-                            .background(if (s == null) androidx.compose.ui.graphics.Color.Transparent else colors.card)
-                            .border(0.5.dp, if (s == null) colors.border.copy(alpha = 0.7f) else colors.border, shape)
-                            .combinedClickable(
-                                onClick = { if (s == null) editing = -1 else onSend(s) },
-                                onLongClick = { editing = idx },
-                            )
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        if (s == null) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Add, null, tint = colors.textTertiary, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Ajouter un raccourci", style = MaterialTheme.typography.labelMedium, color = colors.textTertiary)
-                            }
-                        } else {
-                            Text(s.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                s.prompt, style = MaterialTheme.typography.bodySmall, color = colors.textTertiary,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
+    val shown = suggestions.take(Suggestion.MAX)
+    Column(Modifier.widthIn(max = 340.dp).fillMaxWidth()) {
+        shown.forEachIndexed { i, s ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                    .combinedClickable(onClick = { onSend(s) }, onLongClick = { editing = i })
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.brandInk, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(s.label, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (suggestions.isNotEmpty()) {
-            Text(
-                "Touchez pour envoyer · appui long pour modifier",
-                style = MaterialTheme.typography.labelSmall, color = colors.textTertiary,
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-            )
+        if (shown.size < Suggestion.MAX) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).combinedClickable(onClick = { editing = -1 })
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Add, null, tint = colors.textTertiary, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Ajouter un raccourci", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
+            }
         }
     }
     editing?.let { i ->
         SuggestionDialog(
-            initial = suggestions.getOrNull(i),
+            initial = shown.getOrNull(i),
             onDismiss = { editing = null },
-            onSave = { s -> onChange(if (i < 0) suggestions + s else suggestions.toMutableList().also { it[i] = s }); editing = null },
-            onDelete = if (i >= 0) ({ onChange(suggestions.filterIndexed { j, _ -> j != i }); editing = null }) else null,
+            onSave = { s -> onChange(if (i < 0) shown + s else shown.toMutableList().also { it[i] = s }); editing = null },
+            onDelete = if (i >= 0) ({ onChange(shown.filterIndexed { j, _ -> j != i }); editing = null }) else null,
         )
     }
 }
@@ -156,7 +139,7 @@ fun SuggestionEditor(suggestions: List<Suggestion>, onChange: (List<Suggestion>)
     val colors = Hermes.colors
     var editing by remember { mutableStateOf<Int?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        suggestions.forEachIndexed { i, s ->
+        suggestions.take(Suggestion.MAX).forEachIndexed { i, s ->
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.card)
                     .border(0.5.dp, colors.border, RoundedCornerShape(8.dp)).padding(start = 12.dp),
@@ -173,7 +156,7 @@ fun SuggestionEditor(suggestions: List<Suggestion>, onChange: (List<Suggestion>)
             }
         }
         Row {
-            TextButton(onClick = { editing = -1 }) { Text("+ Ajouter") }
+            if (suggestions.size < Suggestion.MAX) TextButton(onClick = { editing = -1 }) { Text("+ Ajouter") }
             if (suggestions != Suggestion.defaults) TextButton(onClick = { onChange(Suggestion.defaults) }) { Text("Rétablir les exemples") }
         }
     }
