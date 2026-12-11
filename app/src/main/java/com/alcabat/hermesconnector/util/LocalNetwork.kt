@@ -30,7 +30,10 @@ object LocalNetwork {
         val parts = host.split('.').mapNotNull { it.toIntOrNull() }
         if (parts.size != 4) return false
         val (a, b) = parts[0] to parts[1]
-        return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254)
+        // 100.64.0.0/10 (CGNAT, utilisé par Tailscale) figure dans la liste « réseau local » d'Android 17.
+        // La doc exclut le trafic VPN, mais sans garantie : on demande la permission par précaution.
+        return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254) ||
+            (a == 100 && b in 64..127)
     }
 
     /** La permission doit être demandée avant de contacter ce profil. */

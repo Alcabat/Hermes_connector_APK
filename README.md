@@ -99,6 +99,31 @@ Par défaut, l'appli envoie l'historique local complet (comportement OpenAI stan
 « Continuité de session côté serveur » envoie `X-Hermes-Session-Id` : Hermes reprend alors
 l'historique depuis sa base de sessions et seul le dernier message est transmis.
 
+## Accès distant via Tailscale
+
+Mode de connexion **Tailscale** (en plus de *Direct* et *WireGuard intégré*) : l'appli s'appuie sur
+l'application Tailscale officielle, qui fournit le VPN vers le tailnet.
+
+1. Sur le serveur de la maison : installer Tailscale, `tailscale up`, activer MagicDNS dans la console.
+2. HTTPS conseillé : `tailscale serve --bg --https=443 https+insecure://localhost:<port_hermes>`
+   publie le dashboard en `https://<machine>.<tailnet>.ts.net` avec un certificat valide.
+3. Déclarer cette adresse comme `public_url` du dashboard Hermes (contrôle Origin/Host du WebSocket).
+4. Dans l'appli : profil en mode **Tailscale**, adresse `https://<machine>.<tailnet>.ts.net`
+   (ou `http://100.x.y.z:<port>` — le trafic reste chiffré par Tailscale).
+
+L'appli vérifie que l'application Tailscale est installée et que le VPN est actif avant d'envoyer,
+propose de l'ouvrir sinon, et reprend la session dès que le VPN revient. Une adresse LAN
+(192.168.x.x) ne passe par Tailscale que si une machine de la maison l'annonce en *subnet router*.
+Android n'autorise qu'un VPN à la fois : Tailscale et le tunnel WireGuard intégré s'excluent.
+Android 17 classe 100.64.0.0/10 dans le « réseau local » : l'autorisation *Appareils à proximité*
+peut donc être demandée pour une IP Tailscale.
+
+## Interface
+
+Thème inspiré de la nouvelle interface Hermes Desktop (skin « Portal ») : canevas marine / gris clair,
+bleu Hermes, polices Mona Sans et Oswald (licence SIL OFL, textes dans `app/src/main/assets/licenses`),
+outils de l'agent repliés en une ligne dépliable, raisonnement en volet, compositeur en carte.
+
 ## État des tests
 
 Tests unitaires JVM : client API OpenAI (SSE) et client Hermes Web contre un faux serveur

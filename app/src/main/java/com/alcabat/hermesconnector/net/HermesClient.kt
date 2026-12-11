@@ -31,7 +31,7 @@ sealed interface StreamEvent {
     data class Session(val id: String) : StreamEvent
     data class Content(val text: String) : StreamEvent
     data class Reasoning(val text: String) : StreamEvent
-    data class Tool(val label: String, val running: Boolean) : StreamEvent
+    data class Tool(val label: String, val running: Boolean, val name: String = label, val detail: String = "") : StreamEvent
     data class Status(val text: String) : StreamEvent
     data class Failure(val message: String) : StreamEvent
     data object Done : StreamEvent
@@ -188,7 +188,11 @@ class HermesClient {
                     obj.str("emoji"),
                     obj.str("label") ?: obj.str("tool"),
                 ).joinToString(" ")
-                StreamEvent.Tool(label.ifBlank { "outil" }, obj.str("status") != "completed")
+                StreamEvent.Tool(
+                    label.ifBlank { "outil" }, obj.str("status") != "completed",
+                    name = obj.str("tool") ?: obj.str("label") ?: "outil",
+                    detail = obj.str("label")?.takeIf { it != obj.str("tool") }.orEmpty(),
+                )
             }
             "hermes.status" -> StreamEvent.Status(obj.str("message") ?: obj.str("status") ?: obj.str("text") ?: data)
             "approval.request" -> StreamEvent.Status(

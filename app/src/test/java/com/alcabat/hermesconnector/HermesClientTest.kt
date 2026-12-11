@@ -75,7 +75,7 @@ class HermesClientTest {
         assertEquals("image_url", parts[1].jsonObject["type"]!!.jsonPrimitive.content)
 
         assertEquals(StreamEvent.Session("sess-42"), events.first())
-        assertTrue(events.contains(StreamEvent.Tool("💻 ls -la", true)))
+        assertTrue(events.contains(StreamEvent.Tool("💻 ls -la", true, name = "terminal", detail = "ls -la")))
         assertTrue(events.contains(StreamEvent.Reasoning("je réfléchis")))
         assertEquals("Bonjour Alice", events.filterIsInstance<StreamEvent.Content>().joinToString("") { it.text })
         assertEquals(StreamEvent.Done, events.last())

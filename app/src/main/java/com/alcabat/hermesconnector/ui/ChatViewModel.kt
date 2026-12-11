@@ -12,6 +12,8 @@ import com.alcabat.hermesconnector.data.Conversation
 import com.alcabat.hermesconnector.data.Profile
 import com.alcabat.hermesconnector.data.Role
 import com.alcabat.hermesconnector.data.ServerType
+import com.alcabat.hermesconnector.data.ToolState
+import com.alcabat.hermesconnector.data.ToolStep
 import com.alcabat.hermesconnector.net.ConnectionTest
 import com.alcabat.hermesconnector.net.GatewayEvent
 import com.alcabat.hermesconnector.net.HermesWebBackend
@@ -23,6 +25,10 @@ import com.alcabat.hermesconnector.net.StreamEvent
 import com.alcabat.hermesconnector.net.WebState
 import com.alcabat.hermesconnector.util.Files
 import com.alcabat.hermesconnector.util.LocalNetwork
+import com.alcabat.hermesconnector.util.Tailscale
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import com.alcabat.hermesconnector.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -106,6 +112,46 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val needLocalNetwork = _needLocalNetwork.asStateFlow()
     private var afterLocalNetwork: (() -> Unit)? = null
 
+    // ---------- Tailscale ----------
+    /** Un VPN (Tailscale) est actif pour l'appli — suivi en direct. */
+    private val _tailscaleUp = MutableStateFlow(Tailscale.vpnActive(application))
+    val tailscaleUp = _tailscaleUp.asStateFlow()
+    /** L'UI doit proposer d'ouvrir l'appli Tailscale (profil Tailscale, VPN inactif). */
+    private val _needTailscale = MutableStateFlow(false)
+    val needTailscale = _needTailscale.asStateFlow()
+    private val netCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = setVpn(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+        override fun onLost(network: Network) = setVpn(Tailscale.vpnActive(getApplication()))
+    }
+
+    private fun setVpn(up: Boolean) {
+        val was = _tailscaleUp.value
+        _tailscaleUp.value = up
+        if (up && !was) {
+            _needTailscale.value = false
+            val p = activeProfile.value
+            if (p != null && p.connectionMode == ConnectionMode.TAILSCALE && p.isWeb) {
+                viewModelScope.launch { reloadConversations(p, selectLatest = false) }
+            }
+        }
+    }
+
+    fun tailscaleInstalled(): Boolean = Tailscale.installed(getApplication())
+    fun openTailscale() { _needTailscale.value = false; Tailscale.open(getApplication()) }
+    fun dismissTailscale() {
+        _needTailscale.value = false
+        if (draftToSend != null) failDraft("Tailscale n'est pas connecté : message non envoyé.")
+    }
+
+    /** Profil Tailscale : vrai si le VPN du tailnet est actif, sinon demande à l'UI d'ouvrir Tailscale. */
+    private fun tailscaleOk(p: Profile, prompt: Boolean = true): Boolean {
+        if (p.connectionMode != ConnectionMode.TAILSCALE) return true
+        val up = Tailscale.vpnActive(getApplication())
+        _tailscaleUp.value = up
+        if (!up && prompt) _needTailscale.value = true
+        return up
+    }
+
     /** Vrai si l'accès au réseau local est possible ; sinon demande la permission et rejoue [then] après accord. */
     private fun localNetworkOk(p: Profile, then: (() -> Unit)?): Boolean {
         if (!LocalNetwork.needsPermission(getApplication(), p)) return true
@@ -135,6 +181,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var reconnecting = false
 
     init {
+        runCatching {
+            application.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(netCallback)
+        }
         viewModelScope.launch {
             activeProfile.collect { p -> reloadConversations(p, selectLatest = true) }
         }
@@ -195,6 +244,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _testing.value = true
             _testResult.value = null
             try {
+                if (p.connectionMode == ConnectionMode.TAILSCALE && !tailscaleOk(p, prompt = false)) {
+                    _testResult.value = ConnectionTest(false, buildString {
+                        append(if (tailscaleInstalled()) "Tailscale n'est pas connecté : ouvrez l'appli Tailscale et activez-la, puis relancez le test."
+                        else "L'application Tailscale n'est pas installée : installez-la (Play Store) et connectez-vous à votre tailnet.")
+                    }); return@launch
+                }
                 if (p.connectionMode == ConnectionMode.WIREGUARD) {
                     wireGuard.validate(p.wireGuardConfig)?.let {
                         _testResult.value = ConnectionTest(false, "Configuration WireGuard invalide : $it"); return@launch
@@ -207,11 +262,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         _testResult.value = ConnectionTest(false, "Échec du tunnel WireGuard : ${(vpnState.value as? VpnState.Error)?.message}"); return@launch
                     }
                 }
-                _testResult.value = if (p.isWeb) testWeb(p) else client.testConnection(p)
+                val r = if (p.isWeb) testWeb(p) else client.testConnection(p)
+                _testResult.value = if (p.connectionMode == ConnectionMode.TAILSCALE) r.copy(details = r.details + tailscaleNotes(p, r.ok)) else r
             } finally {
                 _testing.value = false
             }
         }
+    }
+
+    private fun tailscaleNotes(p: Profile, ok: Boolean): String = buildString {
+        val tailnet = Tailscale.isTailnet(p)
+        append("\n\nTailscale : VPN actif ✓")
+        if (!tailnet) {
+            append("\nℹ️ Adresse hors tailnet : elle n'est joignable via Tailscale que si une machine de la maison annonce ce sous-réseau (subnet router). ")
+            append("Plus simple : utilisez le nom MagicDNS (machine.votre-tailnet.ts.net) ou l'IP 100.x du serveur.")
+        }
+        val url = p.baseUrl.trim()
+        if (url.startsWith("http://") && tailnet) {
+            append("\nℹ️ HTTP via Tailscale : le trafic est déjà chiffré par WireGuard. Pour un vrai HTTPS, « tailscale serve » publie Hermes en https://<machine>.ts.net avec un certificat valide.")
+        }
+        if (!ok && tailnet) append("\nSi la connexion échoue : vérifiez que le serveur apparaît « Connected » dans l'appli Tailscale et que Hermes écoute sur l'interface Tailscale (pas seulement 127.0.0.1).")
     }
 
     private suspend fun testWeb(p: Profile): ConnectionTest {
@@ -332,6 +402,31 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun str(e: GatewayEvent, k: String) = (e.payload[k] as? JsonPrimitive)?.contentOrNull
+    private fun toolId(e: GatewayEvent) = str(e, "tool_id") ?: str(e, "tool_call_id") ?: str(e, "call_id") ?: str(e, "id")
+
+    private fun List<ToolStep>.indexFor(id: String?, name: String?): Int =
+        if (id != null && any { it.id == id }) indexOfLast { it.id == id }
+        else indexOfLast { it.state == ToolState.RUNNING && (name == null || it.name == name) }
+
+    private fun List<ToolStep>.withDetail(id: String?, name: String?, detail: String): List<ToolStep> {
+        val i = indexFor(id, name)
+        return if (i < 0) this else toMutableList().also { it[i] = it[i].copy(detail = detail) }
+    }
+
+    private fun List<ToolStep>.finish(id: String?, name: String?, failed: Boolean, summary: String?): List<ToolStep> {
+        val i = indexFor(id, name)
+        if (i < 0) return this
+        return toMutableList().also {
+            val t = it[i]
+            it[i] = t.copy(
+                state = if (failed) ToolState.ERROR else ToolState.DONE,
+                durationMs = System.currentTimeMillis() - t.startedAt,
+                detail = summary?.take(200) ?: t.detail,
+            )
+        }
+    }
+
+    private fun List<ToolStep>.settle() = map { if (it.state == ToolState.RUNNING) it.copy(state = ToolState.DONE, durationMs = System.currentTimeMillis() - it.startedAt) else it }
 
     private fun onWebEvent(backend: HermesWebBackend, e: GatewayEvent) {
         val sid = liveSessionId
@@ -348,9 +443,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val t = str(e, "text") ?: return
                 ensureAssistant(); updateAssistant { it.copy(reasoning = it.reasoning + t) }
             }
-            "tool.start" -> _activity.value = "🔧 " + listOfNotNull(str(e, "name"), str(e, "context")?.take(80)).joinToString(" · ")
-            "tool.progress" -> _activity.value = "🔧 " + (str(e, "message") ?: str(e, "name").orEmpty())
-            "tool.complete" -> _activity.value = "Hermes réfléchit…"
+            "tool.start" -> {
+                val name = str(e, "name") ?: str(e, "tool") ?: "outil"
+                val detail = str(e, "context") ?: str(e, "preview") ?: ""
+                ensureAssistant()
+                val id = toolId(e) ?: "$name-${System.nanoTime()}"
+                updateAssistant { m -> m.copy(tools = m.tools.filterNot { it.id == id } + ToolStep(id, name, detail.take(200))) }
+                _activity.value = "$name…"
+            }
+            "tool.progress" -> {
+                val msg = str(e, "message") ?: str(e, "preview")
+                if (msg != null) updateAssistant { m -> m.copy(tools = m.tools.withDetail(toolId(e), str(e, "name"), msg.take(200))) }
+                _activity.value = (str(e, "name") ?: "outil") + (msg?.let { " · ${it.take(60)}" } ?: "")
+            }
+            "tool.complete" -> {
+                val failed = str(e, "error") != null || str(e, "status") == "error"
+                updateAssistant { m -> m.copy(tools = m.tools.finish(toolId(e), str(e, "name"), failed, str(e, "summary"))) }
+                _activity.value = "Hermes réfléchit…"
+            }
             "status.update" -> str(e, "text")?.let { _activity.value = it }
             "message.complete" -> {
                 val final = str(e, "text")
@@ -386,9 +496,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun finishWebTurn() {
         _streaming.value = false
         _activity.value = null
+        webAssistantId?.let { id -> _current.update { c -> c?.copy(messages = c.messages.map { if (it.id == id) it.copy(tools = it.tools.settle()) else it }) } }
         webAssistantId = null
         // Une réponse vide (ex. interruption) ne laisse pas de bulle vide.
-        _current.update { c -> c?.copy(messages = c.messages.filterNot { it.role == Role.ASSISTANT && it.content.isBlank() && it.reasoning.isBlank() }) }
+        _current.update { c -> c?.copy(messages = c.messages.filterNot { it.role == Role.ASSISTANT && it.content.isBlank() && it.reasoning.isBlank() && it.tools.isEmpty() }) }
     }
 
     /** Après une coupure : nouveau ticket, reprise de la session et resynchronisation du transcript — sans renvoyer de prompt. */
@@ -439,7 +550,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _webState.value = web[p.id]?.backend?.client?.state?.value ?: WebState.Disconnected
             if (_current.value?.profileId != p.id || selectLatest) newWebConversation(p)
             _conversations.value = emptyList()
-            if (vpnReady(p) && localNetworkOk(p, null)) refreshRemoteList(backendFor(p))
+            if (vpnReady(p) && tailscaleOk(p, prompt = false) && localNetworkOk(p, null)) refreshRemoteList(backendFor(p))
             return
         }
         val list = convRepo.list(p.id)
@@ -472,6 +583,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (!c.remote) { _current.value = c; return }
         val p = activeProfile.value ?: return
         if (!localNetworkOk(p) { openConversation(c) }) return
+        if (!tailscaleOk(p)) return
         _current.value = c.copy(messages = emptyList())
         _activity.value = "Chargement de la conversation…"
         streamJob = viewModelScope.launch {
@@ -577,6 +689,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         draftToSend = text.trim() to atts
         _pending.value = emptyList()
         if (!localNetworkOk(p) { send2() }) return true
+        if (!tailscaleOk(p)) return true
         if (!vpnReady(p)) {
             pendingSendAfterVpn = true
             connectVpn()
@@ -589,6 +702,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Reprise d'un envoi après l'accord de la permission réseau local. */
     private fun send2() {
         val p = activeProfile.value ?: return
+        if (!tailscaleOk(p)) return
         if (!vpnReady(p)) { pendingSendAfterVpn = true; connectVpn(); return }
         resumeSend()
     }
@@ -697,6 +811,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         streamJob = viewModelScope.launch {
             val content = StringBuilder()
             val reasoning = StringBuilder()
+            var tools = listOf<ToolStep>()
             var failed: String? = null
             var lastUi = 0L
             fun push(force: Boolean = false) {
@@ -705,7 +820,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 lastUi = now
                 _current.update { c ->
                     c?.copy(messages = c.messages.map {
-                        if (it.id == assistantId) it.copy(content = content.toString(), reasoning = reasoning.toString()) else it
+                        if (it.id == assistantId) it.copy(content = content.toString(), reasoning = reasoning.toString(), tools = tools) else it
                     })
                 }
             }
@@ -715,7 +830,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         is StreamEvent.Session -> _current.update { it?.copy(serverSessionId = ev.id) }
                         is StreamEvent.Content -> { content.append(ev.text); _activity.value = null; push() }
                         is StreamEvent.Reasoning -> { reasoning.append(ev.text); push() }
-                        is StreamEvent.Tool -> _activity.value = if (ev.running) "🔧 ${ev.label}" else null
+                        is StreamEvent.Tool -> {
+                            tools = if (ev.running) {
+                                if (tools.any { it.state == ToolState.RUNNING && it.name == ev.name }) tools.withDetail(null, ev.name, ev.detail)
+                                else tools + ToolStep("${ev.name}-${System.nanoTime()}", ev.name, ev.detail)
+                            } else tools.finish(null, ev.name, false, null)
+                            _activity.value = if (ev.running) ev.label else null
+                            push(force = true)
+                        }
                         is StreamEvent.Status -> _activity.value = ev.text
                         is StreamEvent.Failure -> failed = ev.message
                         StreamEvent.Done -> Unit
@@ -729,8 +851,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         messages = c.messages.mapNotNull {
                             if (it.id != assistantId) it
                             else if (errorText != null && content.isEmpty()) it.copy(content = "⚠️ $errorText", error = true)
-                            else if (content.isEmpty() && reasoning.isEmpty()) null
-                            else it.copy(content = content.toString() + (errorText?.let { e -> "\n\n⚠️ $e" } ?: ""), reasoning = reasoning.toString())
+                            else if (content.isEmpty() && reasoning.isEmpty() && tools.isEmpty()) null
+                            else it.copy(content = content.toString() + (errorText?.let { e -> "\n\n⚠️ $e" } ?: ""), reasoning = reasoning.toString(), tools = tools.settle())
                         },
                     )
                 }
@@ -799,6 +921,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        runCatching { getApplication<Application>().getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback) }
         web.values.forEach { closeEntry(it, logout = false) }
         web.clear()
     }

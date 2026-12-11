@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -64,6 +65,7 @@ import com.alcabat.hermesconnector.data.ConnectionMode
 import com.alcabat.hermesconnector.data.Profile
 import com.alcabat.hermesconnector.data.ServerType
 import com.alcabat.hermesconnector.util.Files
+import com.alcabat.hermesconnector.util.Tailscale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,17 +89,26 @@ fun ProfilesScreen(vm: ChatViewModel) {
     ) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(profiles, key = { it.id }) { p ->
-                Card(onClick = { vm.selectProfile(p.id); vm.navigate(Screen.Chat) }, modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = p.id == active?.id, onClick = { vm.selectProfile(p.id) })
+                val selected = p.id == active?.id
+                Card(
+                    onClick = { vm.selectProfile(p.id); vm.navigate(Screen.Chat) },
+                    colors = CardDefaults.cardColors(containerColor = Hermes.colors.card),
+                    border = androidx.compose.foundation.BorderStroke(if (selected) 1.dp else 0.5.dp, if (selected) Hermes.colors.brandInk else Hermes.colors.border),
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(p.name, 36.dp)
+                        Spacer(Modifier.size(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(p.name, style = MaterialTheme.typography.titleMedium)
-                            Text(if (p.serverType == ServerType.WEB) p.baseUrl else p.apiRoot(), style = MaterialTheme.typography.bodySmall)
                             Text(
-                                (if (p.serverType == ServerType.WEB) "🌐 Hermes Web" else "🔌 API OpenAI") + " · " +
-                                    (if (p.connectionMode == ConnectionMode.WIREGUARD) "🔐 WireGuard" else "🏠 Direct") +
-                                    (if (p.serverType == ServerType.OPENAI && p.hermesProfile.isNotBlank()) " · profil « ${p.hermesProfile} »" else ""),
-                                style = MaterialTheme.typography.labelSmall,
+                                if (p.serverType == ServerType.WEB) p.baseUrl else p.apiRoot(),
+                                style = MaterialTheme.typography.bodySmall, color = Hermes.colors.textTertiary, maxLines = 1,
+                            )
+                            Text(
+                                modeLabel(p) + (if (p.serverType == ServerType.OPENAI && p.hermesProfile.isNotBlank()) " · profil « ${p.hermesProfile} »" else ""),
+                                style = MaterialTheme.typography.labelSmall, color = Hermes.colors.brandInk,
                             )
                         }
                         IconButton(onClick = { vm.navigate(Screen.EditProfile(p, false)) }) { Icon(Icons.Default.Edit, "Modifier") }
@@ -174,7 +185,7 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
                     p.baseUrl, { p = p.copy(baseUrl = it.trim()) },
                     label = { Text("Adresse du serveur Hermes") },
                     placeholder = { Text("https://hermes.exemple.fr") },
-                    supportingText = { Text("Origine exacte du dashboard Hermes (HTTPS recommandé, ou HTTP via WireGuard)") },
+                    supportingText = { Text("Origine exacte du dashboard Hermes : https://machine.tailnet.ts.net (Tailscale), https://192.168.x.x:port (maison)…") },
                     singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -249,19 +260,26 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
                 SegmentedButton(
                     selected = p.connectionMode == ConnectionMode.DIRECT,
                     onClick = { p = p.copy(connectionMode = ConnectionMode.DIRECT) },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                ) { Text("Local / direct") }
+                    shape = SegmentedButtonDefaults.itemShape(0, 3),
+                ) { Text("Direct") }
+                SegmentedButton(
+                    selected = p.connectionMode == ConnectionMode.TAILSCALE,
+                    onClick = { p = p.copy(connectionMode = ConnectionMode.TAILSCALE) },
+                    shape = SegmentedButtonDefaults.itemShape(1, 3),
+                ) { Text("Tailscale") }
                 SegmentedButton(
                     selected = p.connectionMode == ConnectionMode.WIREGUARD,
                     onClick = { p = p.copy(connectionMode = ConnectionMode.WIREGUARD) },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                ) { Text("WireGuard VPN") }
+                    shape = SegmentedButtonDefaults.itemShape(2, 3),
+                ) { Text("WireGuard") }
             }
             if (p.connectionMode == ConnectionMode.DIRECT) {
                 Text(
-                    "Connexion directe : réseau local, ou VPN déjà actif sur le téléphone (application WireGuard officielle, Tailscale…).",
+                    "Connexion directe : réseau local de la maison, ou adresse publique (HTTPS).",
                     style = MaterialTheme.typography.bodySmall,
                 )
+            } else if (p.connectionMode == ConnectionMode.TAILSCALE) {
+                TailscalePanel(vm, p)
             } else {
                 Text(
                     "Tunnel WireGuard intégré : collez ou importez le fichier .conf du pair (sections [Interface] et [Peer]). " +
@@ -308,5 +326,63 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChang
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked, onChange)
+    }
+}
+
+@Composable
+private fun TailscalePanel(vm: ChatViewModel, p: Profile) {
+    val ctx = LocalContext.current
+    val colors = Hermes.colors
+    val up by vm.tailscaleUp.collectAsState()
+    val installed = remember(up) { Tailscale.installed(ctx) }
+    val host = Tailscale.host(p)
+    val tailnet = Tailscale.isTailnetHost(host)
+    Card(
+        colors = CardDefaults.cardColors(containerColor = colors.card),
+        border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.border),
+        shape = MaterialTheme.shapes.large,
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Le trafic passe par l'application Tailscale officielle (tunnel WireGuard chiffré vers votre tailnet). " +
+                    "Le serveur Hermes de la maison doit être dans le même tailnet.",
+                style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
+            )
+            StatusLine(installed, if (installed) "Application Tailscale installée" else "Application Tailscale non installée")
+            StatusLine(up, if (up) "VPN actif sur le téléphone" else "VPN Tailscale inactif")
+            if (p.baseUrl.isNotBlank()) {
+                StatusLine(
+                    tailnet,
+                    if (tailnet) "Adresse du tailnet ($host)"
+                    else "Adresse hors tailnet : n'est joignable que via un « subnet router ». Préférez le nom MagicDNS ou l'IP 100.x.",
+                    warnOnly = true,
+                )
+            }
+            Text(
+                "Conseils serveur : « tailscale serve --bg --https=443 https+insecure://localhost:<port> » publie Hermes en " +
+                    "https://<machine>.<tailnet>.ts.net avec un certificat valide ; déclarez cette adresse comme public_url du dashboard Hermes " +
+                    "(contrôle Origin/Host du WebSocket).",
+                style = MaterialTheme.typography.bodySmall, color = colors.textTertiary,
+            )
+            Text(
+                "Android n'autorise qu'un VPN à la fois : ne mélangez pas ce profil avec le tunnel WireGuard intégré.",
+                style = MaterialTheme.typography.bodySmall, color = colors.textTertiary,
+            )
+            PortalButton(if (installed) "Ouvrir Tailscale" else "Installer Tailscale", primary = !up) { Tailscale.open(ctx) }
+        }
+    }
+}
+
+@Composable
+private fun StatusLine(ok: Boolean, text: String, warnOnly: Boolean = false) {
+    val colors = Hermes.colors
+    Row(verticalAlignment = Alignment.Top) {
+        Text(
+            if (ok) "●" else "●",
+            color = if (ok) colors.success else if (warnOnly) colors.warning else colors.danger,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(text, style = MaterialTheme.typography.bodySmall)
     }
 }

@@ -3,8 +3,13 @@ package com.alcabat.hermesconnector.data
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
+/**
+ * - [DIRECT] : réseau local (Wi-Fi de la maison) ou Internet.
+ * - [WIREGUARD] : tunnel WireGuard intégré à l'appli (fichier .conf).
+ * - [TAILSCALE] : passe par l'application Tailscale officielle (tailnet, MagicDNS *.ts.net / 100.x).
+ */
 @Serializable
-enum class ConnectionMode { DIRECT, WIREGUARD }
+enum class ConnectionMode { DIRECT, WIREGUARD, TAILSCALE }
 
 /**
  * - [WEB] : serveur web Hermes (dashboard / `hermes serve`) — login, ticket, WebSocket JSON-RPC.
@@ -70,7 +75,22 @@ data class ChatMessage(
     val attachments: List<Attachment> = emptyList(),
     val timestamp: Long = System.currentTimeMillis(),
     val error: Boolean = false,
+    /** Outils appelés par l'agent pendant ce tour (affichés comme dans Hermes Desktop). */
+    val tools: List<ToolStep> = emptyList(),
 )
+
+@Serializable
+data class ToolStep(
+    val id: String,
+    val name: String,
+    val detail: String = "",
+    val state: ToolState = ToolState.RUNNING,
+    val startedAt: Long = System.currentTimeMillis(),
+    val durationMs: Long? = null,
+)
+
+@Serializable
+enum class ToolState { RUNNING, DONE, ERROR }
 
 @Serializable
 data class Conversation(
