@@ -115,7 +115,7 @@ private val LightHermes = HermesColors(
     danger = Color(0xFFB3293D),
 )
 
-private val Dark = darkColorScheme(
+internal val Dark = darkColorScheme(
     primary = Color(0xFF8585FF), onPrimary = Color(0xFF0E0E10),
     primaryContainer = Color(0xFF1E1E5C), onPrimaryContainer = Color(0xFFE0E0FF),
     secondary = Color(0xFFA1A1AB), onSecondary = Color(0xFF0E0E10),
@@ -133,7 +133,7 @@ private val Dark = darkColorScheme(
     inverseSurface = Color(0xFFF2F2F2), inverseOnSurface = Color(0xFF171719),
 )
 
-private val Light = lightColorScheme(
+internal val Light = lightColorScheme(
     primary = Color(0xFF0000F2), onPrimary = Color(0xFFF2F2F2),
     primaryContainer = Color(0xFFDCDCFF), onPrimaryContainer = Color(0xFF00006E),
     secondary = Color(0xFF62626B), onSecondary = Color.White,

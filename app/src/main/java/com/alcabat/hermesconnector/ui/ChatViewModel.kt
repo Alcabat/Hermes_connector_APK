@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -1085,6 +1086,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 updateSettings(p.id) { it.copy(agent = agent) }
                 val soul = runCatching { backend.soul(agent.name) }.getOrNull()
                 val usage = runCatching { backend.usage() }.getOrNull()
+                usage?.let { u ->
+                    com.alcabat.hermesconnector.widget.WidgetStore.update(getApplication()) { snap ->
+                        snap.copy(stats = snap.stats + (com.alcabat.hermesconnector.widget.WidgetStore.statsKey(p.id, u.days) to
+                            com.alcabat.hermesconnector.widget.WStats(u.tokens, u.cost, u.sessions, u.apiCalls, u.days, System.currentTimeMillis())))
+                    }
+                }
                 updateSettings(p.id) { it.copy(loading = false, soul = soul, usage = usage) }
                 loadCapabilities(p, backend)
             } catch (e: HermesWebException) {
@@ -1344,6 +1351,97 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 withContext(Dispatchers.IO) { file.delete() }
                 _voice.value = Voice.IDLE
+            }
+        }
+    }
+
+    // ---------- Widgets ----------
+    private val _pendingCall = MutableStateFlow(false)
+    /** Un widget a demandé un appel : l'écran le lance (après l'accord du micro si besoin). */
+    val pendingCall = _pendingCall.asStateFlow()
+    fun consumePendingCall() { _pendingCall.value = false }
+
+    private fun convKey(c: Conversation) = c.serverSessionId ?: c.id
+    /** Tours terminés hors de la vue (point dans le widget) jusqu'à ce que la conversation soit ouverte. */
+    private val widgetDone = mutableSetOf<String>()
+    private var widgetRunning = emptySet<String>()
+
+    private fun widgetStatus(): Map<String, String> {
+        val m = mutableMapOf<String, String>()
+        bg.values.forEach { t ->
+            val k = t.conv?.let(::convKey) ?: t.sessionId
+            when {
+                t.prompts.isNotEmpty() -> m[k] = "waiting"
+                t.streaming -> m[k] = "running"
+            }
+        }
+        _current.value?.let { c ->
+            when {
+                _prompts.value.isNotEmpty() -> m[convKey(c)] = "waiting"
+                _streaming.value && c.messages.isNotEmpty() -> m[convKey(c)] = "running"
+            }
+        }
+        return m
+    }
+
+    /** Publie conversations récentes et état des tours pour les widgets (sans contenu de message). */
+    private fun publishWidgets() {
+        val ctx = getApplication<Application>()
+        val active = _current.value?.let(::convKey)
+        val status = widgetStatus()
+        // Un tour qui vient de finir alors qu'on ne le regarde pas : point « non vu ».
+        (widgetRunning - status.keys).forEach { k -> if (!(app.foreground && k == active)) widgetDone += k }
+        widgetRunning = status.keys
+        if (app.foreground && active != null) widgetDone -= active
+        val p = activeProfile.value
+        val recents = p?.let { prof ->
+            _conversations.value.take(12).map { c ->
+                com.alcabat.hermesconnector.widget.WConv(prof.id, convKey(c), c.id, c.title, c.updatedAt, c.remote, c.serverSessionId)
+            }
+        }
+        val changed = com.alcabat.hermesconnector.widget.WidgetStore.update(ctx) { snap ->
+            snap.copy(
+                names = profiles.value.associate { it.id to it.name },
+                recents = if (p != null && recents != null && recents.isNotEmpty()) snap.recents + (p.id to recents) else snap.recents,
+                status = widgetDone.associateWith { "done" } + status,
+            )
+        }
+        if (changed) viewModelScope.launch { com.alcabat.hermesconnector.widget.WidgetActions.refreshAll(ctx) }
+    }
+
+    init {
+        viewModelScope.launch {
+            combine(busy, _conversations, _current, _prompts, profiles) { _, _, _, _, _ -> }
+                .conflate().collect { delay(800); runCatching { publishWidgets() } }
+        }
+    }
+
+    fun openFromWidget(kind: String, profileId: String?, key: String?) {
+        val pid = profileId?.takeIf { profilesRepo.get(it) != null } ?: activeProfile.value?.id ?: return
+        _screen.value = Screen.Chat
+        viewModelScope.launch {
+            if (activeProfile.value?.id != pid) {
+                selectProfile(pid)
+                activeProfile.first { it?.id == pid }
+                delay(400)
+            }
+            when (kind) {
+                com.alcabat.hermesconnector.widget.WidgetActions.CALL -> if (_call.value == null) {
+                    if (!(_current.value?.messages.isNullOrEmpty() && !_streaming.value)) newConversation()
+                    _pendingCall.value = true
+                }
+                com.alcabat.hermesconnector.widget.WidgetActions.NEW ->
+                    if (!(_current.value?.messages.isNullOrEmpty() && !_streaming.value)) newConversation()
+                com.alcabat.hermesconnector.widget.WidgetActions.OPEN -> if (key != null) {
+                    widgetDone -= key
+                    if (_current.value?.let(::convKey) == key) return@launch
+                    val known = _conversations.value.firstOrNull { convKey(it) == key }
+                        ?: withTimeoutOrNull(4_000) { _conversations.first { l -> l.any { convKey(it) == key } } }?.firstOrNull { convKey(it) == key }
+                    val c = known ?: com.alcabat.hermesconnector.widget.WidgetStore.snapshot(getApplication()).recents[pid]
+                        ?.firstOrNull { it.key == key && it.remote }
+                        ?.let { w -> Conversation(id = w.id, profileId = pid, title = w.title, serverSessionId = w.serverSessionId, remote = true, updatedAt = w.updatedAt) }
+                    if (c != null) openConversation(c) else _toast.value = "Conversation introuvable"
+                }
             }
         }
     }

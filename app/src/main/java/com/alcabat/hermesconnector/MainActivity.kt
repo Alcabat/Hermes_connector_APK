@@ -33,7 +33,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) handleShare(intent)
+        if (savedInstanceState == null) { handleShare(intent); handleWidget(intent) }
 
         setContent {
             val settings by vm.settings.collectAsState()
@@ -128,6 +128,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleShare(intent)
+        handleWidget(intent)
+    }
+
+    /** Bouton d'un widget : appel, nouvelle conversation ou ouverture d'une conversation. */
+    private fun handleWidget(intent: Intent?) {
+        val kind = intent?.getStringExtra(com.alcabat.hermesconnector.widget.WidgetActions.EXTRA_KIND) ?: return
+        vm.openFromWidget(
+            kind,
+            intent.getStringExtra(com.alcabat.hermesconnector.widget.WidgetActions.EXTRA_PROFILE),
+            intent.getStringExtra(com.alcabat.hermesconnector.widget.WidgetActions.EXTRA_KEY),
+        )
+        intent.removeExtra(com.alcabat.hermesconnector.widget.WidgetActions.EXTRA_KIND)
     }
 
     /** Fichiers partagés depuis une autre application → ajoutés en pièces jointes. */

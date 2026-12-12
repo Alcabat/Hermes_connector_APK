@@ -246,6 +246,15 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
     val callPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.startCall() else vm.showToast("Autorisez le micro pour appeler l'agent (Paramètres > Applis > Hermes Connector > Autorisations).")
     }
+    // Appel demandé par le widget « Accès rapide ».
+    val pendingCall by vm.pendingCall.collectAsState()
+    val ctxForCall = LocalContext.current
+    LaunchedEffect(pendingCall, isWeb) {
+        if (!pendingCall || !isWeb) return@LaunchedEffect
+        vm.consumePendingCall()
+        if (ContextCompat.checkSelfPermission(ctxForCall, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) vm.startCall()
+        else callPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
     // Pendant un appel, l'écran ne se met pas en veille (à l'oreille, le capteur de proximité l'éteint).
     val view = LocalView.current
     DisposableEffect(call != null) {

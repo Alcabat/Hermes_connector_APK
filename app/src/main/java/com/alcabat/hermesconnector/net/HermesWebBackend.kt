@@ -46,7 +46,7 @@ data class RemoteAgent(
 data class AgentSoul(val content: String, val exists: Boolean)
 
 /** Consommation de l'agent sur une période (GET /api/analytics/usage). */
-data class AgentUsage(val tokens: Long, val cost: Double?, val sessions: Int?, val days: Int)
+data class AgentUsage(val tokens: Long, val cost: Double?, val sessions: Int?, val days: Int, val apiCalls: Int? = null)
 
 /** Une capacité activable de l'agent : compétence, outil (toolset) ou appli connectée (serveur MCP). */
 data class AgentCapability(
@@ -172,7 +172,8 @@ class HermesWebBackend(val client: HermesWebClient, private val profile: String?
         val t = o["totals"] as? JsonObject ?: return null
         fun n(k: String) = (t[k] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
         val tokens = (n("total_input") ?: 0.0) + (n("total_output") ?: 0.0) + (n("total_cache_read") ?: 0.0)
-        return AgentUsage(tokens.toLong(), n("total_actual_cost") ?: n("total_estimated_cost"), n("total_sessions")?.toInt(), days)
+        val cost = n("total_actual_cost")?.takeIf { it > 0 } ?: n("total_estimated_cost")
+        return AgentUsage(tokens.toLong(), cost, n("total_sessions")?.toInt(), days, n("total_api_calls")?.toInt())
     }
 
     // ---------- Compétences, outils et applis connectées ----------
