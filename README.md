@@ -2,7 +2,7 @@
 
 Application Android publique (cible **Android 17 / API 37**, compatible Android 8.0+) pour discuter
 avec un serveur [Hermes Agent](https://github.com/NousResearch/hermes-agent), en réseau local, en
-HTTPS ou à travers un tunnel **WireGuard** intégré. Aucune adresse, aucun identifiant ni aucune clé
+HTTPS, via Tailscale ou à travers un tunnel **WireGuard** intégré. Aucune adresse, aucun identifiant ni aucune clé
 n'est intégré à l'application : tout est saisi par l'utilisateur et stocké chiffré sur l'appareil.
 
 ## Deux types de serveur
