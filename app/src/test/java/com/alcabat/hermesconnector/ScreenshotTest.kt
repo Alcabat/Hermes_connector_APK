@@ -301,4 +301,43 @@ class ScreenshotTest {
         }
         save("call")
     }
+
+    @Test
+    fun appSettingsLight() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        val st = com.alcabat.hermesconnector.data.AppSettings(theme = com.alcabat.hermesconnector.data.ThemeMode.LIGHT)
+        rule.setContent {
+            HermesTheme(st) {
+                com.alcabat.hermesconnector.ui.AppSettingsContent(st, "1.13.0 (build 24)", onBack = {}, onChange = {}, onProfiles = {}, onNotifications = {})
+            }
+        }
+        save("settings-light")
+    }
+
+    @Test
+    fun bigInterfaceLight() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        val st = com.alcabat.hermesconnector.data.AppSettings(
+            theme = com.alcabat.hermesconnector.data.ThemeMode.LIGHT, uiScale = 1.2f, textScale = 1.15f, showTimestamps = false,
+        )
+        val user = ChatMessage(role = Role.USER, content = "Quel coffret me conseilles-tu ?")
+        val asst = ChatMessage(role = Role.ASSISTANT, content = "**Mon choix : N168** si tes gaines sont en Ø32/40. Voir la [notice](https://ex.fr/n.pdf).")
+        rule.setContent {
+            HermesTheme(st) {
+                Column(Modifier.fillMaxSize().background(Hermes.colors.canvas)) {
+                    Column(Modifier.weight(1f).padding(18.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                        AgentChip("Hermes", onClick = {})
+                        UserMessage(user, noop)
+                        AssistantMessage(asst, showReasoning = false, live = false, actions = noop)
+                    }
+                    Composer(
+                        input = "", onInput = {}, placeholder = "Demandez à Hermes…", chip = null, pending = emptyList(),
+                        streaming = false, canSend = false, onAttach = {}, onRemove = {}, onSend = {}, onStop = {},
+                        voiceEnabled = true, onCall = {},
+                    )
+                }
+            }
+        }
+        save("big-light")
+    }
 }

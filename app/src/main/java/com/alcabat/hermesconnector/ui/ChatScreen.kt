@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -288,7 +289,7 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                         scope.launch { drawer.close() }
                     },
                     onEditAgent = { vm.navigate(Screen.EditProfile(it, false)); scope.launch { drawer.close() } },
-                    onManageProfiles = { vm.navigate(Screen.Profiles); scope.launch { drawer.close() } },
+                    onManageProfiles = { vm.navigate(Screen.AppSettings); scope.launch { drawer.close() } },
                     busy = busy,
                     inbox = inbox, inboxUnread = inboxUnread,
                     onShowInbox = { vm.refreshInbox() },
@@ -692,7 +693,7 @@ private fun SidebarMain(
             }
             Spacer(Modifier.width(8.dp))
             Text("Hermes Agent", fontFamily = Oswald, fontWeight = FontWeight.Medium, fontSize = 19.sp, modifier = Modifier.weight(1f))
-            IconButton(onClick = onManageProfiles) { Icon(Icons.Default.Settings, "Gérer les agents", tint = colors.textTertiary) }
+            IconButton(onClick = onManageProfiles) { Icon(Icons.Default.Settings, "Paramètres", tint = colors.textTertiary) }
         }
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Chats", fontFamily = Oswald, fontWeight = FontWeight.Medium, fontSize = 32.sp, modifier = Modifier.weight(1f))
@@ -1014,8 +1015,10 @@ internal fun AgentChip(name: String, onClick: (() -> Unit)? = null, modifier: Mo
 internal fun UserMessage(m: ChatMessage, actions: FileActions) {
     val colors = Hermes.colors
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        Text(clock(m.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
-        Spacer(Modifier.height(6.dp))
+        if (LocalAppSettings.current.showTimestamps) {
+            Text(clock(m.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+            Spacer(Modifier.height(6.dp))
+        }
         m.attachments.forEach {
             AttachmentPreview(it, actions)
             Spacer(Modifier.height(6.dp))
@@ -1051,7 +1054,7 @@ internal fun AssistantMessage(m: ChatMessage, showReasoning: Boolean, live: Bool
         }
         if (!live) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(clock(m.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                if (LocalAppSettings.current.showTimestamps) Text(clock(m.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
                 if (m.content.isNotEmpty() && !m.error) {
                     Spacer(Modifier.width(4.dp))
                     IconButton(onClick = { clipboard.setText(AnnotatedString(m.content)) }, modifier = Modifier.size(28.dp)) {
@@ -1241,6 +1244,7 @@ internal fun Composer(
     onCall: (() -> Unit)? = null,
 ) {
     val colors = Hermes.colors
+    val enterToSend = LocalAppSettings.current.enterToSend
     val shape = RoundedCornerShape(12.dp)
     Column(
         Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)
@@ -1293,13 +1297,16 @@ internal fun Composer(
                             value = input, onValueChange = onInput, maxLines = 8,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                             cursorBrush = SolidColor(colors.brandInk),
-                            // Comme une messagerie : majuscule en début de phrase, correcteur, Entrée = nouvelle ligne.
+                            // Comme une messagerie : majuscule en début de phrase, correcteur, Entrée = nouvelle ligne
+                            // (ou envoi, selon les paramètres).
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Sentences,
                                 autoCorrectEnabled = true,
                                 keyboardType = KeyboardType.Text,
-                                imeAction = ImeAction.Default,
+                                imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default,
                             ),
+                            keyboardActions = KeyboardActions(onSend = { if (canSend && !streaming) onSend() }),
+                            singleLine = false,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp).let { m -> focusRequester?.let { m.focusRequester(it) } ?: m },
                         )
                     }

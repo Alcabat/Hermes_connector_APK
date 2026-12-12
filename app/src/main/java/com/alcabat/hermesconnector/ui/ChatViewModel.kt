@@ -72,6 +72,8 @@ sealed interface Screen {
     data class EditProfile(val profile: Profile, val isNew: Boolean) : Screen
     /** Paramètres de l'agent du profil actif (page « Agents › <nom> » de Hermes Desktop). */
     data object AgentSettings : Screen
+    /** Paramètres de l'appli (apparence, saisie, appel, à propos). */
+    data object AppSettings : Screen
 }
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
@@ -342,13 +344,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun back() {
         _screen.value = when (_screen.value) {
             is Screen.EditProfile -> if (profiles.value.isEmpty()) _screen.value else Screen.Profiles
-            Screen.Profiles -> Screen.Chat
+            Screen.Profiles -> Screen.AppSettings
             Screen.AgentSettings -> Screen.Chat
+            Screen.AppSettings -> Screen.Chat
             Screen.Chat -> Screen.Chat
         }
         _testResult.value = null
     }
     fun consumeToast() { _toast.value = null }
+
+    // ---------- Préférences de l'appli ----------
+    val settings = app.settings.settings
+    fun updateSettings(f: (com.alcabat.hermesconnector.data.AppSettings) -> com.alcabat.hermesconnector.data.AppSettings) = app.settings.update(f)
     fun showToast(msg: String) { _toast.value = msg }
 
     // ---------- Profils ----------
@@ -1360,7 +1367,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val call = _call.asStateFlow()
     private val callAudio = CallAudio(application)
     private var callJob: Job? = null
-    private var callSpeaker = true
 
     init {
         viewModelScope.launch { CallService.hangups.collect { endCall() } }
@@ -1371,9 +1377,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun startCall(): Boolean {
         val p = activeProfile.value?.takeIf { it.isWeb } ?: return false
         if (_call.value != null || _voice.value != Voice.IDLE) return false
-        _call.value = CallState(CallPhase.CONNECTING, callSpeaker)
+        val speaker = settings.value.callSpeaker
+        _call.value = CallState(CallPhase.CONNECTING, speaker)
         CallService.start(app, p.name)
-        callAudio.begin(callSpeaker)
+        callAudio.begin(speaker)
         callJob = viewModelScope.launch { runCall(p) }
         return true
     }
@@ -1389,9 +1396,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleCallSpeaker() {
         val c = _call.value ?: return
-        callSpeaker = !c.speaker
-        callAudio.route(callSpeaker)
-        _call.value = c.copy(speaker = callSpeaker)
+        callAudio.route(!c.speaker)
+        _call.value = c.copy(speaker = !c.speaker)
     }
 
     fun toggleCallMute() { _call.update { it?.copy(muted = !it.muted) } }

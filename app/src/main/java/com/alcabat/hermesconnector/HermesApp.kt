@@ -13,6 +13,8 @@ class HermesApp : Application() {
         private set
     lateinit var wireGuard: WireGuardManager
         private set
+    lateinit var settings: com.alcabat.hermesconnector.data.AppSettingsRepository
+        private set
     val client: HermesClient by lazy { HermesClient() }
 
     /** Vrai quand l'appli est à l'écran (sinon : arrière-plan ou téléphone verrouillé → notifications). */
@@ -23,6 +25,7 @@ class HermesApp : Application() {
         profiles = ProfileRepository(this)
         conversations = ConversationRepository(this)
         wireGuard = WireGuardManager(this)
+        settings = com.alcabat.hermesconnector.data.AppSettingsRepository(this)
         com.alcabat.hermesconnector.util.Notifier.init(this)
     }
 }

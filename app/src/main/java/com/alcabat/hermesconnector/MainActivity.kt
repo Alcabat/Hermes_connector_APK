@@ -36,7 +36,20 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleShare(intent)
 
         setContent {
-            HermesTheme {
+            val settings by vm.settings.collectAsState()
+            // Barres système (icônes claires ou foncées) accordées au thème choisi, pas seulement au téléphone.
+            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val dark = when (settings.theme) {
+                com.alcabat.hermesconnector.data.ThemeMode.AUTO -> systemDark
+                com.alcabat.hermesconnector.data.ThemeMode.LIGHT -> false
+                com.alcabat.hermesconnector.data.ThemeMode.DARK -> true
+            }
+            LaunchedEffect(dark) {
+                val t = android.graphics.Color.TRANSPARENT
+                val style = if (dark) androidx.activity.SystemBarStyle.dark(t) else androidx.activity.SystemBarStyle.light(t, t)
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+            HermesTheme(settings) {
                 val screen by vm.screen.collectAsState()
                 val toast by vm.toast.collectAsState()
                 val needVpn by vm.needVpnPermission.collectAsState()
@@ -93,6 +106,7 @@ class MainActivity : ComponentActivity() {
                     Screen.Profiles -> ProfilesScreen(vm)
                     is Screen.EditProfile -> ProfileEditScreen(vm, s.profile, s.isNew)
                     Screen.AgentSettings -> AgentSettingsScreen(vm)
+                    Screen.AppSettings -> com.alcabat.hermesconnector.ui.AppSettingsScreen(vm)
                 }
             }
         }

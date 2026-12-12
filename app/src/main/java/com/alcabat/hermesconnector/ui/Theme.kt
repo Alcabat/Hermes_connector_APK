@@ -20,6 +20,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
+import com.alcabat.hermesconnector.data.AppSettings
+import com.alcabat.hermesconnector.data.ThemeMode
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.alcabat.hermesconnector.R
@@ -185,10 +189,23 @@ object Hermes {
         @Composable get() = LocalHermesColors.current
 }
 
+/** Préférences d'affichage accessibles partout dans l'interface. */
+val LocalAppSettings = staticCompositionLocalOf { AppSettings() }
+
 @Composable
-fun HermesTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    CompositionLocalProvider(LocalHermesColors provides if (dark) DarkHermes else LightHermes) {
+fun HermesTheme(settings: AppSettings = AppSettings(), content: @Composable () -> Unit) {
+    val dark = when (settings.theme) {
+        ThemeMode.AUTO -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    val d = LocalDensity.current
+    CompositionLocalProvider(
+        LocalHermesColors provides if (dark) DarkHermes else LightHermes,
+        LocalAppSettings provides settings,
+        // Taille de l'interface (tout) et du texte (en plus du réglage du téléphone).
+        LocalDensity provides Density(d.density * settings.uiScale, d.fontScale * settings.textScale),
+    ) {
         val scheme = if (dark) Dark else Light
         MaterialTheme(colorScheme = scheme, typography = typography(), shapes = PortalShapes) {
             // Couleur de texte par défaut hors des Surface (fonds personnalisés) : sinon noir sur marine.
