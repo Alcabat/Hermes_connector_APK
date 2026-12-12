@@ -49,8 +49,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import com.alcabat.hermesconnector.HermesApp
 import com.alcabat.hermesconnector.data.ServerType
 import com.alcabat.hermesconnector.ui.Avatar
@@ -82,10 +80,7 @@ class WidgetConfigActivity : ComponentActivity() {
                 ConfigScreen(kind, WidgetStore.config(this, wid)) { cfg ->
                     WidgetStore.setConfig(this, wid, cfg)
                     scope.launch {
-                        val widget: GlanceAppWidget = when (kind) {
-                            Kind.NOTE -> NoteWidget(); Kind.STATS -> StatsWidget(); Kind.RECENTS -> RecentsWidget(); Kind.QUICK -> QuickWidget()
-                        }
-                        runCatching { widget.update(this@WidgetConfigActivity, GlanceAppWidgetManager(this@WidgetConfigActivity).getGlanceIdBy(wid)) }
+                        WidgetActions.refreshOne(this@WidgetConfigActivity, wid)
                         setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, wid))
                         finish()
                     }
@@ -183,13 +178,14 @@ class WidgetConfigActivity : ComponentActivity() {
     @Composable
     private fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onPick: (T) -> Unit) {
         val colors = Hermes.colors
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.fill).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).border(1.dp, colors.border, RoundedCornerShape(8.dp)).background(colors.card).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             options.forEach { (v, l) ->
+                val on = v == selected
                 Box(
-                    Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).background(if (v == selected) colors.card else androidx.compose.ui.graphics.Color.Transparent)
+                    Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).background(if (on) colors.ctaFill else androidx.compose.ui.graphics.Color.Transparent)
                         .clickable { onPick(v) }.padding(vertical = 9.dp),
                     contentAlignment = Alignment.Center,
-                ) { Text(l, style = MaterialTheme.typography.labelLarge) }
+                ) { Text(l, style = MaterialTheme.typography.labelLarge, color = if (on) colors.ctaInk else colors.textSecondary) }
             }
         }
     }

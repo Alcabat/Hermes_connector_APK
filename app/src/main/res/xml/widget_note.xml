@@ -13,4 +13,4 @@
     android:previewImage="@drawable/ic_launcher_art"
     android:initialLayout="@layout/glance_default_loading_layout"
     android:configure="com.alcabat.hermesconnector.widget.WidgetConfigActivity"
-    android:widgetFeatures="reconfigurable|configuration_optional" />
+    android:widgetFeatures="reconfigurable" />

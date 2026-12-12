@@ -58,6 +58,10 @@ object WidgetStore {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val lock = Any()
 
+    /** Incrémenté à chaque changement : les widgets ouverts relisent config et instantané. */
+    val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    fun touch() { changes.value = changes.value + 1 }
+
     private fun snapFile(ctx: Context) = File(ctx.filesDir, "widget-snapshot.json")
     private fun confFile(ctx: Context) = File(ctx.filesDir, "widget-config.json")
 
@@ -73,6 +77,7 @@ object WidgetStore {
         val tmp = File(ctx.filesDir, "widget-snapshot.tmp")
         tmp.writeText(json.encodeToString(new))
         tmp.renameTo(snapFile(ctx))
+        touch()
         true
     }
 
@@ -83,6 +88,7 @@ object WidgetStore {
 
     fun setConfig(ctx: Context, widgetId: Int, c: WidgetConfig) = synchronized(lock) {
         confFile(ctx).writeText(json.encodeToString(configs(ctx) + (widgetId to c)))
+        touch()
     }
 
     fun removeConfigs(ctx: Context, ids: IntArray) = synchronized(lock) {

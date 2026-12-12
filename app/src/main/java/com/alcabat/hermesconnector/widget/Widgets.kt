@@ -1,10 +1,17 @@
 package com.alcabat.hermesconnector.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -14,12 +21,14 @@ import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
 import androidx.glance.Image
 import androidx.glance.ImageProvider
+import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.CircularProgressIndicator
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
@@ -27,7 +36,6 @@ import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
-import androidx.glance.appwidget.updateAll
 import androidx.glance.background
 import androidx.glance.color.ColorProvider
 import androidx.glance.layout.Alignment
@@ -35,6 +43,7 @@ import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
@@ -79,13 +88,41 @@ object WidgetActions {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EXTRA_KIND, kind).putExtra(EXTRA_PROFILE, profileId).putExtra(EXTRA_KEY, key)
 
-    /** Redessine tous les widgets (après une publication de l'appli). */
+    /**
+     * Redessine tous les widgets. Chaque widget est retrouvé par son récepteur (manifeste) et non par
+     * la table interne de Glance, qui peut désigner une autre classe après une mise à jour de l'appli.
+     */
     suspend fun refreshAll(ctx: Context) {
-        runCatching { RecentsWidget().updateAll(ctx) }
-        runCatching { QuickWidget().updateAll(ctx) }
-        runCatching { StatsWidget().updateAll(ctx) }
+        WidgetStore.touch()
+        val awm = AppWidgetManager.getInstance(ctx)
+        val gm = GlanceAppWidgetManager(ctx)
+        kinds().forEach { (receiver, make) ->
+            val ids = runCatching { awm.getAppWidgetIds(ComponentName(ctx, receiver)) }.getOrDefault(IntArray(0))
+            if (ids.isEmpty()) return@forEach
+            val w = make()
+            ids.forEach { id -> runCatching { w.update(ctx, gm.getGlanceIdBy(id)) } }
+        }
     }
+
+    /** Redessine un widget avec la bonne classe d'après son récepteur. */
+    suspend fun refreshOne(ctx: Context, appWidgetId: Int) {
+        WidgetStore.touch()
+        val cls = AppWidgetManager.getInstance(ctx).getAppWidgetInfo(appWidgetId)?.provider?.className ?: return
+        val make = kinds().firstOrNull { it.first.name == cls }?.second ?: return
+        runCatching { make().update(ctx, GlanceAppWidgetManager(ctx).getGlanceIdBy(appWidgetId)) }
+    }
+
+    private fun kinds(): List<Pair<Class<*>, () -> GlanceAppWidget>> = listOf(
+        QuickWidgetReceiver::class.java to { QuickWidget() },
+        RecentsWidgetReceiver::class.java to { RecentsWidget() },
+        StatsWidgetReceiver::class.java to { StatsWidget() },
+        NoteWidgetReceiver::class.java to { NoteWidget() },
+    )
 }
+
+/** Version courante des données des widgets (relue à chaque changement). */
+@Composable
+private fun storeVersion(): Long = WidgetStore.changes.collectAsState().value
 
 private suspend fun widgetId(ctx: Context, id: GlanceId) = runCatching { GlanceAppWidgetManager(ctx).getAppWidgetId(id) }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
 
@@ -98,9 +135,9 @@ private fun resolveProfile(ctx: Context, c: WidgetConfig): Profile? {
 }
 
 @Composable
-private fun Card(modifier: GlanceModifier = GlanceModifier, content: @Composable () -> Unit) {
+private fun Card(modifier: GlanceModifier = GlanceModifier, pad: androidx.compose.ui.unit.Dp = 12.dp, content: @Composable () -> Unit) {
     Box(
-        GlanceModifier.fillMaxSize().cornerRadius(18.dp).background(GlanceTheme.colors.widgetBackground).padding(12.dp).then(modifier),
+        GlanceModifier.fillMaxSize().cornerRadius(18.dp).background(GlanceTheme.colors.widgetBackground).padding(pad).then(modifier),
     ) { content() }
 }
 
@@ -125,7 +162,7 @@ private fun Header(title: String, subtitle: String?, onRefresh: Boolean = false)
 
 class RefreshAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        StatsWidget.forceNext = true
+        StatsWidget.forceAt = System.currentTimeMillis()
         WidgetActions.refreshAll(context)
     }
 }
@@ -134,23 +171,48 @@ class RefreshAction : ActionCallback {
 
 /** Deux boutons : appel vocal ou conversation écrite, sur une nouvelle conversation avec l'agent choisi. */
 class QuickWidget : GlanceAppWidget() {
+    override val sizeMode: SizeMode = SizeMode.Exact
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val p = resolveProfile(context, WidgetStore.config(context, widgetId(context, id)))
+        val wid = widgetId(context, id)
         provideContent {
+            val v = storeVersion()
+            val p = remember(v) { resolveProfile(context, WidgetStore.config(context, wid)) }
+            val size = LocalSize.current
+            val narrow = size.width < 100.dp
+            val vertical = size.width < size.height * 1.6f
+            val web = p?.serverType == ServerType.WEB
             GlanceTheme(colors = HermesWidgetColors) {
-                Card {
-                    Column(GlanceModifier.fillMaxSize()) {
-                        Header(p?.name ?: "Hermes", if (p == null) "Aucun agent configuré" else "Nouvelle conversation")
-                        Spacer(GlanceModifier.height(10.dp))
-                        Row(GlanceModifier.fillMaxWidth().defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
-                            val web = p?.serverType == ServerType.WEB
-                            if (web) {
-                                QuickButton(R.drawable.ic_w_call, "Appeler", primary = true, GlanceModifier.defaultWeight()
-                                    .clickable(actionStartActivity(WidgetActions.intent(context, WidgetActions.CALL, p?.id))))
-                                Spacer(GlanceModifier.width(8.dp))
+                Card(pad = if (narrow) 6.dp else 12.dp) {
+                    Column(GlanceModifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (!narrow && size.height >= 120.dp) {
+                            Header(p?.name ?: "Hermes", if (p == null) "Aucun agent configuré" else "Nouvelle conversation")
+                            Spacer(GlanceModifier.height(10.dp))
+                        } else {
+                            Text(
+                                p?.name ?: "Hermes", maxLines = 1,
+                                style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                                modifier = GlanceModifier.padding(bottom = 4.dp),
+                            )
+                        }
+                        val call = actionStartActivity(WidgetActions.intent(context, WidgetActions.CALL, p?.id))
+                        val write = actionStartActivity(WidgetActions.intent(context, WidgetActions.NEW, p?.id))
+                        if (vertical) {
+                            Column(GlanceModifier.fillMaxWidth().defaultWeight()) {
+                                if (web) {
+                                    QuickButton(R.drawable.ic_w_call, "Appeler".takeUnless { narrow }, true, GlanceModifier.fillMaxWidth().defaultWeight().clickable(call))
+                                    Spacer(GlanceModifier.height(6.dp))
+                                }
+                                QuickButton(R.drawable.ic_w_chat, "Écrire".takeUnless { narrow }, !web, GlanceModifier.fillMaxWidth().defaultWeight().clickable(write))
                             }
-                            QuickButton(R.drawable.ic_w_chat, "Écrire", primary = !web, GlanceModifier.defaultWeight()
-                                .clickable(actionStartActivity(WidgetActions.intent(context, WidgetActions.NEW, p?.id))))
+                        } else {
+                            Row(GlanceModifier.fillMaxWidth().defaultWeight()) {
+                                if (web) {
+                                    QuickButton(R.drawable.ic_w_call, "Appeler", true, GlanceModifier.defaultWeight().fillMaxHeight().clickable(call))
+                                    Spacer(GlanceModifier.width(8.dp))
+                                }
+                                QuickButton(R.drawable.ic_w_chat, "Écrire", !web, GlanceModifier.defaultWeight().fillMaxHeight().clickable(write))
+                            }
                         }
                     }
                 }
@@ -160,16 +222,18 @@ class QuickWidget : GlanceAppWidget() {
 }
 
 @Composable
-private fun QuickButton(icon: Int, label: String, primary: Boolean, modifier: GlanceModifier) {
+private fun QuickButton(icon: Int, label: String?, primary: Boolean, modifier: GlanceModifier) {
     val bg = if (primary) GlanceTheme.colors.primary else GlanceTheme.colors.secondaryContainer
     val fg = if (primary) GlanceTheme.colors.onPrimary else GlanceTheme.colors.onSecondaryContainer
     Row(
-        modifier.height(48.dp).cornerRadius(24.dp).background(bg).padding(horizontal = 10.dp),
+        modifier.cornerRadius(20.dp).background(bg).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Image(ImageProvider(icon), null, GlanceModifier.size(18.dp), colorFilter = ColorFilter.tint(fg))
-        Spacer(GlanceModifier.width(6.dp))
-        Text(label, maxLines = 1, style = TextStyle(color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium))
+        Image(ImageProvider(icon), label ?: "", GlanceModifier.size(20.dp), colorFilter = ColorFilter.tint(fg))
+        if (label != null) {
+            Spacer(GlanceModifier.width(6.dp))
+            Text(label, maxLines = 1, style = TextStyle(color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium))
+        }
     }
 }
 
@@ -185,29 +249,36 @@ class QuickWidgetReceiver : GlanceAppWidgetReceiver() {
  * roue = l'agent travaille, « ! » = il attend une réponse, point = réponse non vue.
  */
 class RecentsWidget : GlanceAppWidget() {
+    override val sizeMode: SizeMode = SizeMode.Exact
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val cfg = WidgetStore.config(context, widgetId(context, id))
-        val snap = WidgetStore.snapshot(context)
-        val all = cfg.profileId == WidgetStore.ALL
-        val p = if (all) null else resolveProfile(context, cfg)
-        val list = (if (all) snap.recents.values.flatten() else snap.recents[p?.id].orEmpty())
-            .sortedByDescending { it.updatedAt }.take(12)
-        val title = if (all) "Conversations" else p?.name ?: "Hermes"
+        val wid = widgetId(context, id)
         provideContent {
+            val v = storeVersion()
+            val cfg = remember(v) { WidgetStore.config(context, wid) }
+            val snap = remember(v) { WidgetStore.snapshot(context) }
+            val all = cfg.profileId == WidgetStore.ALL
+            val p = if (all) null else remember(v) { resolveProfile(context, cfg) }
+            val list = (if (all) snap.recents.values.flatten() else snap.recents[p?.id].orEmpty())
+                .sortedByDescending { it.updatedAt }.take(12)
+            val title = if (all) "Conversations" else p?.name ?: "Hermes"
+            val small = LocalSize.current.height < 100.dp
             GlanceTheme(colors = HermesWidgetColors) {
-                Card {
+                Card(pad = if (small) 6.dp else 12.dp) {
                     Column(GlanceModifier.fillMaxSize()) {
-                        Header(title, if (all) "Tous les agents" else "Conversations récentes", onRefresh = true)
-                        Spacer(GlanceModifier.height(6.dp))
+                        if (!small) {
+                            Header(title, if (all) "Tous les agents" else "Conversations récentes", onRefresh = true)
+                            Spacer(GlanceModifier.height(6.dp))
+                        }
                         if (list.isEmpty()) {
                             Text(
                                 "Ouvrez l'appli pour charger les conversations.",
                                 style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp),
-                                modifier = GlanceModifier.padding(vertical = 8.dp),
+                                modifier = GlanceModifier.padding(vertical = if (small) 2.dp else 8.dp),
                             )
                         } else LazyColumn(GlanceModifier.fillMaxSize()) {
                             items(list, itemId = { (it.profileId + it.key).hashCode().toLong() }) { c ->
-                                RecentRow(context, c, snap.status[c.key], if (all) snap.names[c.profileId] else null)
+                                RecentRow(context, c, snap.status[c.key], if (all) snap.names[c.profileId] else null, compact = small)
                             }
                         }
                     }
@@ -218,9 +289,9 @@ class RecentsWidget : GlanceAppWidget() {
 }
 
 @Composable
-private fun RecentRow(ctx: Context, c: WConv, status: String?, agent: String?) {
+private fun RecentRow(ctx: Context, c: WConv, status: String?, agent: String?, compact: Boolean = false) {
     Row(
-        GlanceModifier.fillMaxWidth().padding(vertical = 7.dp, horizontal = 2.dp)
+        GlanceModifier.fillMaxWidth().padding(vertical = if (compact) 3.dp else 7.dp, horizontal = 2.dp)
             .clickable(actionStartActivity(WidgetActions.intent(ctx, WidgetActions.OPEN, c.profileId, c.key))),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -272,65 +343,89 @@ class RecentsWidgetReceiver : GlanceAppWidgetReceiver() {
  */
 class StatsWidget : GlanceAppWidget() {
     companion object {
-        @Volatile var forceNext = false
+        /** Bouton ↻ : les valeurs plus anciennes que ce moment sont relues sur le serveur. */
+        @Volatile var forceAt = 0L
         private const val FRESH_MS = 30 * 60_000L
     }
 
+    override val sizeMode: SizeMode = SizeMode.Exact
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val cfg = WidgetStore.config(context, widgetId(context, id))
-        val all = cfg.profileId == WidgetStore.ALL
-        val targets = (if (all) profiles(context) else listOfNotNull(resolveProfile(context, cfg)))
-            .filter { it.serverType == ServerType.WEB }
-            .distinctBy { listOf(it.baseUrl.trim().trimEnd('/'), it.username, it.hermesProfile.trim()) }
-        val force = forceNext.also { forceNext = false }
-        val now = System.currentTimeMillis()
-        val per = targets.associateWith { p ->
-            val key = WidgetStore.statsKey(p.id, cfg.days)
-            val cached = WidgetStore.snapshot(context).stats[key]
-            if (!force && cached != null && now - cached.at < FRESH_MS) cached
-            else fetch(context, p, cfg.days)?.also { s -> WidgetStore.update(context) { it.copy(stats = it.stats + (key to s)) } } ?: cached
-        }
-        val known = per.values.filterNotNull()
-        val tokens = known.sumOf { it.tokens }
-        val cost = known.mapNotNull { it.cost }.takeIf { it.isNotEmpty() }?.sum()
-        val sessions = known.mapNotNull { it.sessions }.takeIf { it.isNotEmpty() }?.sum()
-        val calls = known.mapNotNull { it.apiCalls }.takeIf { it.isNotEmpty() }?.sum()
-        val oldest = known.minOfOrNull { it.at }
-        val title = if (all) "Tous les agents" else targets.firstOrNull()?.name ?: "Hermes"
-        val ranked = if (all) per.entries.filter { it.value != null }.sortedByDescending { it.value!!.tokens }.take(3) else emptyList()
+        val wid = widgetId(context, id)
         provideContent {
+            val v = storeVersion()
+            val cfg = remember(v) { WidgetStore.config(context, wid) }
+            val snap = remember(v) { WidgetStore.snapshot(context) }
+            val all = cfg.profileId == WidgetStore.ALL
+            val targets = remember(v) {
+                (if (all) profiles(context) else listOfNotNull(resolveProfile(context, cfg)))
+                    .filter { it.serverType == ServerType.WEB }
+                    .distinctBy { listOf(it.baseUrl.trim().trimEnd('/'), it.username, it.hermesProfile.trim()) }
+            }
+            val per = targets.associateWith { snap.stats[WidgetStore.statsKey(it.id, cfg.days)] }
+            var loading by remember { mutableStateOf(false) }
+            // Relecture sur le serveur si périmé (le résultat écrit l'instantané → recomposition).
+            LaunchedEffect(v) {
+                val now = System.currentTimeMillis()
+                val stale = per.filter { (_, s) -> s == null || now - s.at > FRESH_MS || s.at < forceAt }.keys
+                if (stale.isEmpty()) return@LaunchedEffect
+                loading = true
+                stale.forEach { p ->
+                    fetch(p, cfg.days)?.let { s ->
+                        WidgetStore.update(context) { it.copy(stats = it.stats + (WidgetStore.statsKey(p.id, cfg.days) to s)) }
+                    }
+                }
+                loading = false
+            }
+            val known = per.values.filterNotNull()
+            val tokens = known.sumOf { it.tokens }
+            val cost = known.mapNotNull { it.cost }.takeIf { it.isNotEmpty() }?.sum()
+            val sessions = known.mapNotNull { it.sessions }.takeIf { it.isNotEmpty() }?.sum()
+            val calls = known.mapNotNull { it.apiCalls }.takeIf { it.isNotEmpty() }?.sum()
+            val oldest = known.minOfOrNull { it.at }
+            val title = if (all) "Tous les agents" else targets.firstOrNull()?.name ?: "Hermes"
+            val ranked = if (all) per.entries.filter { it.value != null }.sortedByDescending { it.value!!.tokens }.take(3) else emptyList()
+            val size = LocalSize.current
+            val compact = size.height < 160.dp || size.width < 160.dp
             GlanceTheme(colors = HermesWidgetColors) {
-                Card(GlanceModifier.clickable(actionStartActivity(WidgetActions.intent(context, WidgetActions.NEW, if (all) null else targets.firstOrNull()?.id)))) {
+                Card(
+                    GlanceModifier.clickable(actionStartActivity(WidgetActions.intent(context, WidgetActions.NEW, if (all) null else targets.firstOrNull()?.id))),
+                    pad = if (compact) 9.dp else 12.dp,
+                ) {
                     Column(GlanceModifier.fillMaxSize()) {
-                        Header(title, "Consommation · ${cfg.days} derniers jours", onRefresh = true)
-                        Spacer(GlanceModifier.height(8.dp))
+                        Header(title, "${cfg.days} derniers jours", onRefresh = true)
+                        Spacer(GlanceModifier.height(if (compact) 4.dp else 8.dp))
                         if (known.isEmpty()) {
                             Text(
-                                if (targets.isEmpty()) "Aucun agent Hermes Web." else "Serveur injoignable pour l'instant.",
+                                when {
+                                    targets.isEmpty() -> "Aucun agent Hermes Web."
+                                    loading -> "Chargement…"
+                                    else -> "Serveur injoignable pour l'instant."
+                                },
                                 style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp),
                             )
                         } else {
-                            Text(tokensText(tokens), style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = 26.sp, fontWeight = FontWeight.Bold))
+                            Text(
+                                tokensText(tokens), maxLines = 1,
+                                style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = if (compact) 20.sp else 26.sp, fontWeight = FontWeight.Bold),
+                            )
                             Text(
                                 listOfNotNull(
                                     cost?.let { String.format(java.util.Locale.FRANCE, "%.2f $", it) },
                                     sessions?.let { "$it conversation${if (it > 1) "s" else ""}" },
-                                    calls?.let { "$it appel${if (it > 1) "s" else ""} au modèle" },
+                                    calls?.takeUnless { compact }?.let { "$it appel${if (it > 1) "s" else ""} au modèle" },
                                 ).joinToString(" · "),
                                 maxLines = 2, style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp),
                             )
-                            ranked.forEach { (p, s) ->
+                            if (!compact) ranked.forEach { (p, s) ->
                                 Row(GlanceModifier.fillMaxWidth().padding(top = 4.dp)) {
                                     Text(p.name, maxLines = 1, modifier = GlanceModifier.defaultWeight(), style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = 12.sp))
                                     Text(tokensText(s!!.tokens), style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp))
                                 }
                             }
                             Spacer(GlanceModifier.defaultWeight())
-                            oldest?.let {
-                                Text(
-                                    "Mis à jour " + ago(it), maxLines = 1,
-                                    style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 10.sp),
-                                )
+                            (if (loading) "Mise à jour…" else oldest?.let { "Mis à jour " + ago(it) })?.let {
+                                Text(it, maxLines = 1, style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 10.sp))
                             }
                         }
                     }
@@ -340,7 +435,7 @@ class StatsWidget : GlanceAppWidget() {
     }
 
     /** Lecture directe sur le serveur (connexion dédiée, fermée aussitôt) ; null si injoignable. */
-    private suspend fun fetch(ctx: Context, p: Profile, days: Int): WStats? = withContext(Dispatchers.IO) {
+    private suspend fun fetch(p: Profile, days: Int): WStats? = withContext(Dispatchers.IO) {
         withTimeoutOrNull(20_000) {
             runCatching {
                 val client = HermesWebClient(p.baseUrl, p.username, p.password)
@@ -381,14 +476,15 @@ internal val NoteColors = listOf(
 class NoteWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val wid = widgetId(context, id)
-        val cfg = WidgetStore.config(context, wid)
-        val (bg, fg) = NoteColors[cfg.noteColor.coerceIn(0, NoteColors.lastIndex)]
-        val size = listOf(13, 16, 20, 26)[cfg.noteSize.coerceIn(0, 3)]
         val edit = Intent(context, WidgetConfigActivity::class.java)
             .setData(Uri.parse("hermesconnector://widget/note/$wid"))
             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, wid)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         provideContent {
+            val v = storeVersion()
+            val cfg = remember(v) { WidgetStore.config(context, wid) }
+            val (bg, fg) = NoteColors[cfg.noteColor.coerceIn(0, NoteColors.lastIndex)]
+            val size = listOf(13, 16, 20, 26)[cfg.noteSize.coerceIn(0, 3)]
             Box(
                 GlanceModifier.fillMaxSize().cornerRadius(18.dp).background(bg).padding(14.dp).clickable(actionStartActivity(edit)),
             ) {

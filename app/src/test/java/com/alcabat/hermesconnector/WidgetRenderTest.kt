@@ -17,8 +17,10 @@ import org.robolectric.annotation.Config
 class WidgetRenderTest {
     private fun renderAll() = runBlocking {
         val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<HermesApp>()
+        // Tailles mini (1×2, 2×1, 2×2) et confortables.
+        val sizes = listOf(DpSize(57.dp, 120.dp), DpSize(120.dp, 50.dp), DpSize(120.dp, 120.dp), DpSize(300.dp, 200.dp))
         listOf(QuickWidget(), RecentsWidget(), StatsWidget(), NoteWidget()).forEach { w ->
-            w.compose(app, size = DpSize(300.dp, 200.dp))
+            sizes.forEach { s -> w.compose(app, size = s) }
         }
     }
 
