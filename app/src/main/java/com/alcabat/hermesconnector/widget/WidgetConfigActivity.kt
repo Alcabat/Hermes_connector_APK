@@ -76,6 +76,7 @@ class WidgetConfigActivity : ComponentActivity() {
             else -> Kind.QUICK
         }
         val app = application as HermesApp
+        if (app.settings.settings.value.blockScreenshots) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             val settings by app.settings.settings.collectAsState()
             HermesTheme(settings) {

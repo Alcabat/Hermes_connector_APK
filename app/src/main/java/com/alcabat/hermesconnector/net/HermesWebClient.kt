@@ -107,7 +107,8 @@ class HermesWebClient(
     private val cookieJar = MemoryCookieJar()
     // Pool de connexions et threads partagés entre agents ; cookies (session) propres à chaque connexion.
     private val http = sharedHttp.newBuilder().cookieJar(cookieJar)
-        .addNetworkInterceptor(TransportGuard(base, tunneled)).build()
+        .addNetworkInterceptor(TransportGuard(base, tunneled))
+        .let(TrustStore::applyTo).build()
 
     private val _state = MutableStateFlow<WebState>(WebState.Disconnected)
     val state: StateFlow<WebState> = _state.asStateFlow()

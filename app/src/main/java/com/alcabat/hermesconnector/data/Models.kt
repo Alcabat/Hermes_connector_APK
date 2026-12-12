@@ -48,7 +48,12 @@ data class Profile(
     val suggestions: List<Suggestion> = Suggestion.defaults,
     /** Appel vocal : nombre de caractères d'une réponse lus à voix haute (0 = sans limite). */
     val callMaxChars: Int = 3_000,
+    /** Notifications de cet agent sans le texte des messages (réglage local). */
+    val hideNotifications: Boolean = false,
 ) {
+    /** HTTP en clair hors tunnel : identifiants et messages lisibles sur le réseau. */
+    val cleartext: Boolean get() = connectionMode == ConnectionMode.DIRECT && baseUrl.trim().startsWith("http://", ignoreCase = true)
+
     /** Ce qui change la connexion (une modification des raccourcis ne doit pas la relancer). */
     fun connectionKey() = listOf(id, serverType, baseUrl, username, password, apiKey, hermesProfile, connectionMode, wireGuardConfig).hashCode()
 

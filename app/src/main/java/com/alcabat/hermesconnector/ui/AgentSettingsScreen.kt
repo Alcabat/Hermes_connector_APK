@@ -1,5 +1,7 @@
 package com.alcabat.hermesconnector.ui
 
+import androidx.compose.material.icons.filled.Notifications
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -114,6 +116,8 @@ fun AgentSettingsScreen(vm: ChatViewModel) {
             p, s, onBack = { vm.back() }, onRefresh = { vm.loadAgentSettings() },
             onEdit = { editing = it; if (it == "model") vm.loadModelOptions() },
             onConnection = { vm.navigate(Screen.EditProfile(p, false)) },
+            hideGlobal = vm.settings.collectAsState().value.hideNotificationContent,
+            onHideNotifications = { vm.setHideNotifications(p.id, it) },
         )
     }
 }
@@ -122,6 +126,7 @@ fun AgentSettingsScreen(vm: ChatViewModel) {
 internal fun AgentOverview(
     p: Profile, s: ChatViewModel.AgentSettingsState?,
     onBack: () -> Unit, onRefresh: () -> Unit, onEdit: (String) -> Unit, onConnection: () -> Unit,
+    hideGlobal: Boolean = false, onHideNotifications: (Boolean) -> Unit = {},
 ) {
     val colors = Hermes.colors
     val agent = s?.agent
@@ -223,9 +228,37 @@ internal fun AgentOverview(
             SectionLabel("Sur ce téléphone")
             SettingsGroup {
                 SettingRow(
-                    Icons.Default.Dns, "Connexion et raccourcis", "${modeLabel(p)} · ${hostOf(p.baseUrl)}",
+                    Icons.Default.Dns, "Connexion et raccourcis",
+                    "${modeLabel(p)} · ${hostOf(p.baseUrl)}" + if (p.cleartext) "\n⚠️ HTTP non chiffré" else "",
                     onClick = onConnection,
                 )
+                val hidden = hideGlobal || p.hideNotifications
+                Row(
+                    Modifier.fillMaxWidth().then(if (!hideGlobal) Modifier.clickable { onHideNotifications(!p.hideNotifications) } else Modifier)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(colors.fill), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Notifications, null, Modifier.size(18.dp), tint = colors.brandInk)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Masquer le contenu des notifications", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            when {
+                                hideGlobal -> "Masqué pour tous les agents (Paramètres de l'appli)"
+                                hidden -> "Seul « Nouveau message » s'affiche"
+                                else -> "Le début de la réponse s'affiche"
+                            },
+                            style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    androidx.compose.material3.Switch(
+                        checked = hidden, enabled = !hideGlobal, onCheckedChange = { onHideNotifications(it) },
+                        colors = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = colors.brand, checkedThumbColor = androidx.compose.ui.graphics.Color.White),
+                    )
+                }
                 SettingRow(
                     Icons.Default.Call, "Appel vocal", "Lecture des réponses : ${callLengthLabel(p.callMaxChars)}",
                     onClick = { onEdit("call") },

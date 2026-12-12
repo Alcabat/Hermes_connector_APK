@@ -34,6 +34,7 @@ class HermesApp : Application() {
         wireGuard = WireGuardManager(this)
         settings = com.alcabat.hermesconnector.data.AppSettingsRepository(this)
         com.alcabat.hermesconnector.util.Notifier.init(this)
+        com.alcabat.hermesconnector.net.TrustStore.init(this)
         cleanCache()
     }
 

@@ -86,8 +86,9 @@ object Notifier {
         .replace(Regex("\\s+"), " ")
         .trim()
 
-    fun reply(ctx: Context, agent: String, text: String, error: Boolean) {
-        val body = plain(text).take(400).ifBlank { "Réponse reçue" }
+    /** [hidden] : contenu masqué (réglage global ou de l'agent) — seul un texte générique apparaît. */
+    fun reply(ctx: Context, agent: String, text: String, error: Boolean, hidden: Boolean = false) {
+        val body = if (hidden) "Nouveau message — ouvrez l'appli pour le lire" else plain(text).take(400).ifBlank { "Réponse reçue" }
         val title = if (error) "$agent : erreur" else "$agent a répondu"
         val public = base(ctx, CH_REPLY, title).setContentText("Ouvrez l'appli pour lire la réponse").build()
         val n = base(ctx, CH_REPLY, title)
@@ -100,8 +101,8 @@ object Notifier {
         post(ctx, ID_REPLY, n)
     }
 
-    fun approval(ctx: Context, agent: String, title: String, detail: String?) {
-        val body = detail?.let { plain(it).take(300) }?.ifBlank { null } ?: "Ouvrez l'appli pour répondre"
+    fun approval(ctx: Context, agent: String, title: String, detail: String?, hidden: Boolean = false) {
+        val body = detail?.takeUnless { hidden }?.let { plain(it).take(300) }?.ifBlank { null } ?: "Ouvrez l'appli pour répondre"
         val public = base(ctx, CH_APPROVAL, "$agent attend votre réponse").setContentText("Ouvrez l'appli pour répondre").build()
         val n = base(ctx, CH_APPROVAL, "$agent : $title")
             .setContentText(body)

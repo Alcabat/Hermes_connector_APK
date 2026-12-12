@@ -19,6 +19,10 @@ data class AppSettings(
     val enterToSend: Boolean = false,
     /** Un appel vocal démarre sur le haut-parleur (sinon l'écouteur). */
     val callSpeaker: Boolean = true,
+    /** Bloque captures et enregistrements d'écran, et masque l'aperçu dans les applis récentes. */
+    val blockScreenshots: Boolean = false,
+    /** Notifications sans le texte des messages, pour tous les agents. */
+    val hideNotificationContent: Boolean = false,
 )
 
 class AppSettingsRepository(context: Context) {
@@ -33,6 +37,8 @@ class AppSettingsRepository(context: Context) {
         showTimestamps = prefs.getBoolean("timestamps", true),
         enterToSend = prefs.getBoolean("enter_send", false),
         callSpeaker = prefs.getBoolean("call_speaker", true),
+        blockScreenshots = prefs.getBoolean("block_screenshots", false),
+        hideNotificationContent = prefs.getBoolean("hide_notif_content", false),
     )
 
     fun update(f: (AppSettings) -> AppSettings) {
@@ -45,6 +51,8 @@ class AppSettingsRepository(context: Context) {
             .putBoolean("timestamps", s.showTimestamps)
             .putBoolean("enter_send", s.enterToSend)
             .putBoolean("call_speaker", s.callSpeaker)
+            .putBoolean("block_screenshots", s.blockScreenshots)
+            .putBoolean("hide_notif_content", s.hideNotificationContent)
             .apply()
     }
 }

@@ -12,6 +12,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -35,6 +37,12 @@ class MainActivity : ComponentActivity() {
         // Plantage précédent non consulté (ex. dans un widget en arrière-plan) : on affiche le rapport.
         if (savedInstanceState == null && CrashReporter.file(this).exists()) startActivity(Intent(this, CrashActivity::class.java))
         enableEdgeToEdge()
+        // Option « bloquer les captures d'écran » : appliquée avant le premier affichage, puis suivie.
+        val appSettings = (application as HermesApp).settings.settings
+        secure(appSettings.value.blockScreenshots)
+        lifecycleScope.launch {
+            appSettings.collect { secure(it.blockScreenshots) }
+        }
         if (savedInstanceState == null) { handleShare(intent); handleWidget(intent) }
 
         setContent {
@@ -112,6 +120,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** Écran noir en capture / enregistrement et dans les applis récentes. */
+    private fun secure(on: Boolean) {
+        if (on) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     override fun onStart() {

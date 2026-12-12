@@ -33,6 +33,10 @@ import androidx.compose.material.icons.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,8 +72,18 @@ fun AppSettingsScreen(vm: ChatViewModel) {
             "${info.versionName} (build $code)"
         }.getOrDefault("?")
     }
+    var page by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("main") }
+    if (page == "certs") {
+        androidx.activity.compose.BackHandler { page = "main" }
+        CertificatesScreen(onBack = { page = "main" }, onMessage = { vm.showToast(it) })
+        return
+    }
+    val profiles by vm.profiles.collectAsState()
     AppSettingsContent(
         settings, version,
+        cleartextAgents = profiles.filter { it.cleartext }.map { it.name },
+        certCount = remember(page) { com.alcabat.hermesconnector.net.TrustStore.list().size },
+        onCertificates = { page = "certs" },
         onBack = { vm.back() },
         onChange = { f -> vm.updateSettings(f) },
         onProfiles = { vm.navigate(Screen.Profiles) },
@@ -87,6 +102,7 @@ fun AppSettingsScreen(vm: ChatViewModel) {
 internal fun AppSettingsContent(
     s: AppSettings, version: String,
     onBack: () -> Unit, onChange: ((AppSettings) -> AppSettings) -> Unit, onProfiles: () -> Unit, onNotifications: () -> Unit,
+    cleartextAgents: List<String> = emptyList(), certCount: Int = 0, onCertificates: () -> Unit = {},
 ) {
     val colors = Hermes.colors
     Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
@@ -138,8 +154,36 @@ internal fun AppSettingsContent(
                 ) { v -> onChange { it.copy(callSpeaker = v) } }
             }
 
+            Label("Sécurité")
+            Group {
+                if (cleartextAgents.isEmpty()) {
+                    NavRow(Icons.Default.Lock, "Connexions chiffrées", "Tous les agents passent par HTTPS, Tailscale ou WireGuard", onProfiles)
+                } else {
+                    NavRow(
+                        Icons.Default.Warning, "Connexion non chiffrée",
+                        "HTTP en clair : ${cleartextAgents.joinToString()}. Passez par Tailscale, WireGuard ou HTTPS.", onProfiles,
+                        tint = colors.danger,
+                    )
+                }
+                NavRow(
+                    Icons.Default.VerifiedUser, "Certificats de confiance",
+                    if (certCount == 0) "Aucun — utile seulement pour un serveur HTTPS auto-signé" else "$certCount certificat${if (certCount > 1) "s" else ""} ajouté${if (certCount > 1) "s" else ""}",
+                    onCertificates,
+                )
+                SwitchRow(
+                    Icons.Default.VisibilityOff, "Bloquer les captures d'écran",
+                    if (s.blockScreenshots) "Captures et enregistrements bloqués, aperçu masqué dans les applis récentes" else "Captures d'écran autorisées",
+                    s.blockScreenshots,
+                ) { v -> onChange { it.copy(blockScreenshots = v) } }
+            }
+
             Label("Notifications")
             Group {
+                SwitchRow(
+                    Icons.Default.Lock, "Masquer le contenu",
+                    if (s.hideNotificationContent) "Pour tous les agents : seul « Nouveau message » s'affiche" else "Le texte des réponses s'affiche (réglable aussi par agent)",
+                    s.hideNotificationContent,
+                ) { v -> onChange { it.copy(hideNotificationContent = v) } }
                 NavRow(Icons.Default.Notifications, "Notifications", "Réponses, autorisations, appels : réglages Android", onNotifications)
             }
 
@@ -180,25 +224,25 @@ private fun Group(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun RowIcon(icon: ImageVector) {
+private fun RowIcon(icon: ImageVector, tint: Color? = null) {
     val colors = Hermes.colors
     Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(colors.fill), contentAlignment = Alignment.Center) {
-        Icon(icon, null, Modifier.size(18.dp), tint = colors.brandInk)
+        Icon(icon, null, Modifier.size(18.dp), tint = tint ?: colors.brandInk)
     }
 }
 
 @Composable
-private fun NavRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+private fun NavRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit, tint: Color? = null) {
     val colors = Hermes.colors
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RowIcon(icon)
+        RowIcon(icon, tint)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.titleSmall, color = tint ?: Color.Unspecified)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.textTertiary)
     }

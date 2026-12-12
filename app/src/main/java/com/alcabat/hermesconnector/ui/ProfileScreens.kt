@@ -1,5 +1,11 @@
 package com.alcabat.hermesconnector.ui
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+
+import androidx.compose.foundation.background
+
+import androidx.compose.material.icons.filled.Warning
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -143,6 +149,30 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
     val testing by vm.testing.collectAsState()
     val test by vm.testResult.collectAsState()
     val hasOthers = vm.profiles.collectAsState().value.isNotEmpty()
+    val globalHide = vm.settings.collectAsState().value.hideNotificationContent
+    // HTTP en clair : confirmation avant d'enregistrer (nouveau profil, ou adresse / mode modifiés).
+    var confirmCleartext by remember { mutableStateOf(false) }
+    val save = {
+        if (p.cleartext && (isNew || !initial.cleartext || initial.baseUrl != p.baseUrl)) confirmCleartext = true
+        else vm.saveProfile(p)
+    }
+    if (confirmCleartext) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmCleartext = false },
+            icon = { Icon(Icons.Default.Warning, null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Connexion non chiffrée") },
+            text = {
+                Text(
+                    "Ce serveur est en HTTP sans tunnel : votre mot de passe (ou clé API) et vos messages circulent en clair. " +
+                        "Toute personne sur le même réseau peut les lire, ou se faire passer pour votre serveur (Wi-Fi public, box compromise…).\n\n" +
+                        "Recommandé : choisissez « Tailscale » ou « WireGuard » comme connexion, ou une adresse https://.\n\n" +
+                        "Les adresses Internet en HTTP sont de toute façon refusées : seul le réseau local est permis.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { confirmCleartext = false; vm.saveProfile(p) }) { Text("Enregistrer quand même") } },
+            dismissButton = { TextButton(onClick = { confirmCleartext = false }) { Text("Modifier") } },
+        )
+    }
 
     val confPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -159,7 +189,7 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
                 navigationIcon = {
                     if (hasOthers) IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour") }
                 },
-                actions = { TextButton(onClick = { vm.saveProfile(p) }, enabled = p.name.isNotBlank() && p.baseUrl.isNotBlank()) { Text("Enregistrer") } },
+                actions = { TextButton(onClick = save, enabled = p.name.isNotBlank() && p.baseUrl.isNotBlank()) { Text("Enregistrer") } },
             )
         },
     ) { pad ->
@@ -217,12 +247,6 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
                     supportingText = { Text("Vide = agent par défaut du serveur. Ou utilisez « Récupérer les agents » plus bas.") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
-                if (p.baseUrl.startsWith("http://") && p.connectionMode == ConnectionMode.DIRECT) {
-                    Text(
-                        "⚠️ HTTP non chiffré : identifiants et messages circulent en clair. Utilisez HTTPS, ou activez WireGuard ci-dessous.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
-                    )
-                }
             } else {
             OutlinedTextField(
                 p.baseUrl, { p = p.copy(baseUrl = it.trim()) },
@@ -317,7 +341,29 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
                 )
             }
 
+            if (p.cleartext) {
+                Row(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(8.dp)).padding(12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(Icons.Default.Warning, null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.size(10.dp))
+                    Text(
+                        "HTTP non chiffré : identifiants et messages circulent en clair sur le réseau. " +
+                            "Préférez Tailscale ou WireGuard (ci-dessus), ou une adresse https://. Les adresses Internet en HTTP sont refusées.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+
             if (p.serverType == ServerType.WEB) AgentImportSection(vm, p, isNew)
+
+            SwitchRow(
+                "Masquer le contenu des notifications",
+                if (globalHide) "Déjà masqué pour tous les agents (Paramètres de l'appli)" else "Seul « Nouveau message » s'affiche, sans le texte",
+                checked = p.hideNotifications || globalHide,
+                onChange = { if (!globalHide) p = p.copy(hideNotifications = it) },
+            )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = { vm.testConnection(p) }, enabled = !testing) { Text("Tester la connexion") }
@@ -331,7 +377,7 @@ fun ProfileEditScreen(vm: ChatViewModel, initial: Profile, isNew: Boolean) {
                     )
                 }
             }
-            Button(onClick = { vm.saveProfile(p) }, enabled = p.name.isNotBlank() && p.baseUrl.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = save, enabled = p.name.isNotBlank() && p.baseUrl.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
                 Text("Enregistrer")
             }
             Spacer(Modifier.size(24.dp))

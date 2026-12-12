@@ -305,6 +305,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         else Notifier.approval(
             app, name, if (approval) "autorisation requise" else "une question pour vous",
             if (approval) listOfNotNull(pr.description, pr.command).joinToString(" — ") else pr.questions.firstOrNull()?.question,
+            hidden = notifHidden(t.profileId),
         )
     }
 
@@ -528,7 +529,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- Serveur web ----------
-    private fun fingerprint(p: Profile) = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString(), p.hermesProfile.trim(), p.connectionMode.name).joinToString("|")
+    private fun fingerprint(p: Profile) = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString(), p.hermesProfile.trim(), p.connectionMode.name, com.alcabat.hermesconnector.net.TrustStore.version).joinToString("|")
 
     private fun backendFor(p: Profile): HermesWebBackend {
         val fp = fingerprint(p)
@@ -721,10 +722,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val notifiedPrompts = mutableSetOf<String>()
     init { startNotificationWatchers() } // après la déclaration ci-dessus (ordre d'initialisation)
 
+    /** Contenu des notifications masqué : réglage global de l'appli, ou de cet agent. */
+    private fun notifHidden(profileId: String?) =
+        settings.value.hideNotificationContent || profilesRepo.get(profileId)?.hideNotifications == true
+
+    /** Masquer (ou non) le contenu des notifications d'un agent ; réglage local, sans reconnexion. */
+    fun setHideNotifications(profileId: String, hide: Boolean) {
+        val p = profilesRepo.get(profileId) ?: return
+        profilesRepo.upsert(p.copy(hideNotifications = hide))
+    }
+
     private fun notifyReply(m: ChatMessage?) {
         if (app.foreground || m == null) return
         if (m.content.isBlank() && !m.error) return
-        Notifier.reply(app, activeProfile.value?.name ?: "Hermes", m.content, m.error)
+        Notifier.reply(app, activeProfile.value?.name ?: "Hermes", m.content, m.error, hidden = notifHidden(activeProfile.value?.id))
     }
 
     private fun startNotificationWatchers() {
@@ -746,6 +757,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             app, activeProfile.value?.name ?: "Hermes",
                             if (approval) "autorisation requise" else "une question pour vous",
                             if (approval) listOfNotNull(pr.description, pr.command).joinToString(" — ") else pr.questions.firstOrNull()?.question,
+                            hidden = notifHidden(activeProfile.value?.id),
                         )
                     }
                 }
@@ -759,7 +771,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val m = t.assistantId?.let { id -> t.conv?.messages?.firstOrNull { it.id == id } }
             val name = profiles.value.firstOrNull { it.id == t.profileId }?.name ?: "Hermes"
             if (app.foreground) _toast.value = "$name a terminé : « ${t.conv?.title ?: "conversation"} »"
-            else if (m != null && (m.content.isNotBlank() || m.error)) Notifier.reply(app, name, m.content, m.error)
+            else if (m != null && (m.content.isNotBlank() || m.error)) Notifier.reply(app, name, m.content, m.error, hidden = notifHidden(t.profileId))
             bg.remove(t.sessionId)
             publishBg()
             activeProfile.value?.takeIf { it.id == t.profileId && it.isWeb }?.let { p -> scheduleRemoteList(backendFor(p)) }
@@ -990,9 +1002,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Nouveau compte rendu terminé depuis la dernière lecture (jamais au lancement ni à la reconnexion). */
     private fun announceInbox(p: Profile, fresh: List<InboxItem>) {
         if (fresh.isEmpty()) return
-        val title = if (fresh.size == 1) "${p.name} · ${fresh[0].jobName}" else "${p.name} · ${fresh.size} nouveaux comptes rendus"
+        val hidden = notifHidden(p.id)
+        val title = when {
+            fresh.size > 1 -> "${p.name} · ${fresh.size} nouveaux comptes rendus"
+            hidden -> "${p.name} · nouveau compte rendu"
+            else -> "${p.name} · ${fresh[0].jobName}"
+        }
         val body = if (fresh.size == 1) fresh[0].preview.ifBlank { "Nouveau compte rendu dans l'Inbox" } else "Ouvrez l'Inbox pour les consulter"
-        if (app.foreground) _toast.value = "📬 $title" else Notifier.reply(app, title, body, false)
+        if (app.foreground) _toast.value = "📬 $title" else Notifier.reply(app, title, body, false, hidden = hidden)
     }
 
     /** Ouvre le rapport : c'est une session ; y écrire en fait une discussion avec l'agent (une fois le passage terminé). */

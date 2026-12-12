@@ -36,6 +36,8 @@ import com.alcabat.hermesconnector.data.Suggestion
 import com.alcabat.hermesconnector.ui.UserMessage
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -308,10 +310,16 @@ class ScreenshotTest {
         val st = com.alcabat.hermesconnector.data.AppSettings(theme = com.alcabat.hermesconnector.data.ThemeMode.LIGHT)
         rule.setContent {
             HermesTheme(st) {
-                com.alcabat.hermesconnector.ui.AppSettingsContent(st, "1.13.0 (build 24)", onBack = {}, onChange = {}, onProfiles = {}, onNotifications = {})
+                com.alcabat.hermesconnector.ui.AppSettingsContent(
+                    st, "1.13.0 (build 24)", onBack = {}, onChange = {}, onProfiles = {}, onNotifications = {},
+                    cleartextAgents = listOf("Atlas"), certCount = 1,
+                )
             }
         }
         save("settings-light")
+        rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top, durationMillis = 300) }
+        rule.waitForIdle()
+        save("settings-security")
     }
 
     @Test

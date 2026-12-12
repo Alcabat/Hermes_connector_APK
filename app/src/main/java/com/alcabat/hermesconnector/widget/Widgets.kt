@@ -411,7 +411,7 @@ class StatsWidget : GlanceAppWidget() {
         private val clients = mutableMapOf<String, Pair<String, HermesWebClient>>()
 
         private fun clientFor(p: Profile): HermesWebClient {
-            val fp = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString(), p.connectionMode.name).joinToString("|")
+            val fp = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString(), p.connectionMode.name, com.alcabat.hermesconnector.net.TrustStore.version).joinToString("|")
             clients[p.id]?.let { (f, c) -> if (f == fp) return c else c.close(logout = true) }
             return HermesWebClient(p.baseUrl, p.username, p.password, tunneled = p.connectionMode != com.alcabat.hermesconnector.data.ConnectionMode.DIRECT).also { clients[p.id] = fp to it }
         }

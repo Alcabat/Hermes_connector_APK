@@ -57,6 +57,7 @@ class HermesClient {
     /** Client du profil : même origine uniquement, pas de HTTP en clair vers Internet hors tunnel. */
     private fun httpFor(p: Profile): OkHttpClient = http.newBuilder()
         .addNetworkInterceptor(TransportGuard(runCatching { p.apiRoot().toHttpUrlOrNull() }.getOrNull(), p.connectionMode != com.alcabat.hermesconnector.data.ConnectionMode.DIRECT))
+        .let(TrustStore::applyTo)
         .build()
 
     private fun Request.Builder.auth(profile: Profile): Request.Builder = apply {
