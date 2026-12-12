@@ -24,6 +24,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -37,6 +38,7 @@ class FakeHermes(private val canonical: Boolean, private val closeAfterOpen: Boo
     val clientAnswers = CompletableDeferred<JsonObject>()
     @Volatile var ws: WebSocket? = null
     @Volatile var restSessions = false
+    val puts = java.util.concurrent.ConcurrentHashMap<String, JsonObject>()
 
     override fun dispatch(request: RecordedRequest): MockResponse {
         origins += request.getHeader("Origin")
@@ -62,8 +64,19 @@ class FakeHermes(private val canonical: Boolean, private val closeAfterOpen: Boo
                 MockResponse().setHeader("Content-Type", "application/json").setBody("{\"data_url\":\"data:image/png;base64,iVBORw==\"}")
                 else MockResponse().setResponseCode(404)
             path == "/api/profiles" -> if (authed) MockResponse().setBody(
-                """{"profiles":[{"name":"default","is_default":true,"display_name":"Hermes"},{"name":"compta","is_default":false,"display_name":null,"bot_title":"Comptable","description":"Factures"}]}"""
+                """{"profiles":[{"name":"default","is_default":true,"display_name":"Hermes"},{"name":"compta","is_default":false,"display_name":null,"bot_title":"Comptable","description":"Factures","model":"gpt-6.2-sol","provider":"openai","skill_count":7}]}"""
             ) else MockResponse().setResponseCode(401)
+            path.startsWith("/api/profiles/compta/") && !authed -> MockResponse().setResponseCode(401)
+            path == "/api/profiles/compta/soul" && request.method == "GET" -> MockResponse().setBody("""{"content":"# Comptable\nSois précis.","exists":true}""")
+            path.startsWith("/api/profiles/compta/") && request.method == "PUT" -> {
+                puts[path.substringAfterLast('/')] = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                MockResponse().setBody("""{"ok":true}""")
+            }
+            path.startsWith("/api/analytics/usage") -> if (request.requestUrl?.queryParameter("profile") != "compta") MockResponse().setResponseCode(400)
+                else MockResponse().setBody("""{"totals":{"total_input":40000000,"total_output":10400000,"total_estimated_cost":12.5,"total_sessions":31},"period_days":30}""")
+            path.startsWith("/api/model/options") -> MockResponse().setBody(
+                """{"providers":[{"slug":"openai","name":"OpenAI","models":["gpt-6.2-sol","gpt-6-mini"],"is_current":true,"authenticated":true},{"slug":"nokey","name":"Sans clé","models":["x"],"authenticated":false}],"model":"gpt-6.2-sol","provider":"openai"}"""
+            )
             path.startsWith("/api/sessions?") && restSessions -> if (!authed) MockResponse().setResponseCode(401)
                 else if (request.requestUrl?.queryParameter("order") != "recent" || request.requestUrl?.queryParameter("profile") != null) MockResponse().setResponseCode(400)
                 else MockResponse().setBody("""{"sessions":[{"id":"n1","title":"Il y a 13 min","started_at":1700000000,"last_active":1700009999,"message_count":3}],"total":1}""")
@@ -239,6 +252,31 @@ class HermesWebClientTest {
         val rest = HermesWebBackend(client).listSessions()
         assertEquals(listOf("n1"), rest.map { it.id })
         assertEquals(1_700_009_999_000L, rest[0].lastActive)
+        client.close(logout = true)
+    }
+
+    @Test fun agentSettings() = runBlocking {
+        start(canonical = true)
+        val client = HermesWebClient(server.url("/").toString(), "u", "p")
+        val backend = HermesWebBackend(client, "compta")
+        val agent = backend.currentAgent()!!
+        assertEquals("compta", agent.name)
+        assertEquals("gpt-6.2-sol", agent.model)
+        assertEquals(7, agent.skillCount)
+        assertEquals("Hermes", HermesWebBackend(client).currentAgent()!!.displayName)
+        assertTrue(backend.soul("compta")!!.content.startsWith("# Comptable"))
+        val usage = backend.usage()!!
+        assertEquals(50_400_000L, usage.tokens)
+        assertEquals(31, usage.sessions)
+        assertEquals(listOf("openai"), backend.modelOptions()!!.map { it.slug })
+        backend.saveSoul("compta", "Nouveau")
+        backend.saveDescription("compta", "  Compta  ")
+        backend.saveModel("compta", "openai", "gpt-6-mini")
+        assertEquals("Nouveau", fake.puts["soul"]!!["content"]!!.jsonPrimitive.content)
+        assertEquals("Compta", fake.puts["description"]!!["description"]!!.jsonPrimitive.content)
+        assertEquals("gpt-6-mini", fake.puts["model"]!!["model"]!!.jsonPrimitive.content)
+        // Un nom d'agent ne peut pas sortir de /api/profiles/<nom>/.
+        assertThrows(HermesWebException::class.java) { runBlocking { backend.soul("../etc") } }
         client.close(logout = true)
     }
 

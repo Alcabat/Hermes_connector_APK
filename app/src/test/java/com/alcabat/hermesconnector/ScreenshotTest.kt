@@ -117,7 +117,7 @@ class ScreenshotTest {
                 val c = Hermes.colors
                 Column(Modifier.fillMaxSize().background(c.canvas)) {
                     Column(Modifier.weight(1f).padding(18.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                        AgentChip("Hermes")
+                        AgentChip("Hermes", onClick = {})
                         UserMessage(user, noop)
                         AssistantMessage(asst, showReasoning = false, live = false, actions = noop)
                         AssistantMessage(live, showReasoning = false, live = true, actions = noop)
@@ -226,5 +226,20 @@ class ScreenshotTest {
             }
         }
         save("inbox-entry")
+    }
+
+    @Test
+    fun agentSettings() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        val p = agents[0].copy(baseUrl = "http://192.168.1.50:9119")
+        val st = com.alcabat.hermesconnector.ui.ChatViewModel.AgentSettingsState(
+            p.id, loading = false, agent = com.alcabat.hermesconnector.ui.previewAgent(),
+            soul = com.alcabat.hermesconnector.net.AgentSoul("# Hermes\nTu es un assistant posé et précis.", true),
+            usage = com.alcabat.hermesconnector.net.AgentUsage(50_400_000, 12.5, 31, 30),
+        )
+        rule.setContent {
+            HermesTheme { com.alcabat.hermesconnector.ui.AgentOverview(p, st, onBack = {}, onRefresh = {}, onEdit = {}, onConnection = {}) }
+        }
+        save("agent-settings")
     }
 }

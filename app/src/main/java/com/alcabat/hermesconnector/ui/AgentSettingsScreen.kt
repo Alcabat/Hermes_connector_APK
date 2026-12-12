@@ -1,0 +1,350 @@
+package com.alcabat.hermesconnector.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.alcabat.hermesconnector.data.Profile
+import com.alcabat.hermesconnector.net.AgentUsage
+import com.alcabat.hermesconnector.net.RemoteAgent
+
+/**
+ * Paramètres de l'agent du profil actif, sur le modèle de la page « Agents › <nom> » de
+ * Hermes Desktop : qui il est (description, instructions), comment il réfléchit (modèle,
+ * consommation) et ce qu'il peut utiliser. Les réglages de connexion restent dans le profil local.
+ */
+@Composable
+fun AgentSettingsScreen(vm: ChatViewModel) {
+    val profile by vm.activeProfile.collectAsState()
+    val state by vm.agentSettings.collectAsState()
+    val p = profile ?: return
+    val s = state?.takeIf { it.profileId == p.id }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = editing != null) { editing = null }
+    when (editing) {
+        "description" -> TextEditor(
+            title = "Description",
+            hint = "Son rôle en une phrase. Hermes s'en sert pour choisir à quel agent confier une tâche.",
+            initial = s?.agent?.description.orEmpty(), singleLine = false, minHeight = 120,
+            saving = s?.saving == "description",
+            onBack = { editing = null },
+            onSave = { vm.saveAgentDescription(it); editing = null },
+        )
+        "soul" -> TextEditor(
+            title = "Instructions",
+            hint = "Le fichier SOUL.md de l'agent : sa personnalité et ses consignes permanentes, lues à chaque conversation.",
+            initial = s?.soul?.content.orEmpty(), singleLine = false, minHeight = 320,
+            saving = s?.saving == "soul",
+            onBack = { editing = null },
+            onSave = { vm.saveAgentSoul(it); editing = null },
+        )
+        "model" -> ModelPicker(vm, s, onBack = { editing = null })
+        else -> AgentOverview(
+            p, s, onBack = { vm.back() }, onRefresh = { vm.loadAgentSettings() },
+            onEdit = { editing = it; if (it == "model") vm.loadModelOptions() },
+            onConnection = { vm.navigate(Screen.EditProfile(p, false)) },
+        )
+    }
+}
+
+@Composable
+internal fun AgentOverview(
+    p: Profile, s: ChatViewModel.AgentSettingsState?,
+    onBack: () -> Unit, onRefresh: () -> Unit, onEdit: (String) -> Unit, onConnection: () -> Unit,
+) {
+    val colors = Hermes.colors
+    val agent = s?.agent
+    Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = colors.textSecondary) }
+            Text("Agents", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp), tint = colors.textTertiary)
+            Text(
+                agent?.displayName ?: p.name, style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            if (s?.loading == true) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.brandInk)
+            else IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Actualiser", tint = colors.textSecondary) }
+        }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(agent?.displayName ?: p.name, 56.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        agent?.displayName ?: p.name, fontFamily = Oswald, fontWeight = FontWeight.Medium, fontSize = 28.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill(hostOf(p.baseUrl))
+                        if (agent?.isDefault == true) Pill("Agent par défaut")
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = onBack,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.ctaFill, contentColor = colors.ctaInk),
+                shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Chat, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Discuter avec ${agent?.displayName ?: p.name}")
+            }
+            s?.error?.let {
+                Text("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = colors.danger, modifier = Modifier.padding(vertical = 8.dp))
+            }
+
+            val ready = agent != null
+            SectionLabel("Qui c'est")
+            SettingsGroup {
+                SettingRow(Icons.Default.Badge, "Nom", agent?.let { if (it.displayName != it.name) "${it.displayName} · ${it.name}" else it.name } ?: "—")
+                SettingRow(
+                    Icons.Default.Description, "Description",
+                    agent?.description?.takeIf { it.isNotBlank() } ?: "Aucune — touchez pour en ajouter une",
+                    onClick = if (ready) ({ onEdit("description") }) else null, busy = s?.saving == "description",
+                )
+                SettingRow(
+                    Icons.Default.AutoAwesome, "Instructions",
+                    when {
+                        s?.soul == null -> if (s?.loading == true) "…" else "Indisponible sur ce serveur"
+                        s.soul.content.isBlank() -> "Aucune — touchez pour en écrire"
+                        else -> s.soul.content.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.let { l ->
+                            l.firstOrNull { !it.startsWith("#") } ?: l.first().trimStart('#', ' ')
+                        }
+                    },
+                    onClick = if (ready && s?.soul != null) ({ onEdit("soul") }) else null, busy = s?.saving == "soul",
+                )
+            }
+
+            SectionLabel("Comment il réfléchit")
+            SettingsGroup {
+                SettingRow(
+                    Icons.Default.Psychology, "Modèle IA",
+                    agent?.takeIf { it.model.isNotBlank() }?.let { a -> if (a.provider.isNotBlank()) "${a.model} · ${a.provider}" else a.model } ?: "—",
+                    onClick = if (ready) ({ onEdit("model") }) else null, busy = s?.saving == "model",
+                )
+                SettingRow(Icons.Default.Insights, "Consommation", s?.usage?.let { usageText(it) } ?: if (s?.loading == true) "…" else "—")
+            }
+
+            SectionLabel("Ce qu'il peut utiliser")
+            SettingsGroup {
+                SettingRow(
+                    Icons.Default.Extension, "Compétences",
+                    agent?.skillCount?.let { "$it compétence${if (it > 1) "s" else ""} installée${if (it > 1) "s" else ""}" } ?: "—",
+                )
+            }
+
+            SectionLabel("Sur ce téléphone")
+            SettingsGroup {
+                SettingRow(
+                    Icons.Default.Dns, "Connexion et raccourcis", "${modeLabel(p)} · ${hostOf(p.baseUrl)}",
+                    onClick = onConnection,
+                )
+            }
+            Text(
+                "Les fournisseurs, clés d'API, applis connectées et la mémoire se règlent depuis Hermes Desktop ou le dashboard.",
+                style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(top = 10.dp, bottom = 24.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text.uppercase(), style = MaterialTheme.typography.labelSmall, color = Hermes.colors.textTertiary,
+        letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp, start = 2.dp),
+    )
+}
+
+@Composable
+private fun SettingsGroup(content: @Composable () -> Unit) {
+    val colors = Hermes.colors
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.card)
+            .border(0.5.dp, colors.border, RoundedCornerShape(10.dp)),
+    ) { content() }
+}
+
+@Composable
+private fun SettingRow(icon: ImageVector, title: String, value: String, onClick: (() -> Unit)? = null, busy: Boolean = false) {
+    val colors = Hermes.colors
+    Row(
+        Modifier.fillMaxWidth().then(if (onClick != null && !busy) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(colors.fill), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(18.dp), tint = colors.brandInk)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(value, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        when {
+            busy -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.brandInk)
+            onClick != null -> Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.textTertiary)
+        }
+    }
+}
+
+@Composable
+private fun Pill(text: String) {
+    val colors = Hermes.colors
+    Text(
+        text, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1,
+        modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(colors.fill).padding(horizontal = 7.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun EditorTopBar(title: String, onBack: () -> Unit, action: @Composable () -> Unit = {}) {
+    val colors = Hermes.colors
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = colors.textSecondary) }
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        action()
+    }
+}
+
+@Composable
+private fun TextEditor(
+    title: String, hint: String, initial: String, singleLine: Boolean, minHeight: Int, saving: Boolean,
+    onBack: () -> Unit, onSave: (String) -> Unit,
+) {
+    val colors = Hermes.colors
+    var text by rememberSaveable(initial) { mutableStateOf(initial) }
+    Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding().imePadding()) {
+        EditorTopBar(title, onBack) {
+            TextButton(onClick = { onSave(text) }, enabled = !saving && text != initial) { Text("Enregistrer") }
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(bottom = 10.dp))
+            OutlinedTextField(
+                text, { text = it }, singleLine = singleLine,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, autoCorrectEnabled = true),
+                textStyle = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.fillMaxWidth().heightIn(min = minHeight.dp),
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ModelPicker(vm: ChatViewModel, s: ChatViewModel.AgentSettingsState?, onBack: () -> Unit) {
+    val colors = Hermes.colors
+    val agent = s?.agent
+    Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
+        EditorTopBar("Modèle IA", onBack) {
+            if (s?.providersLoading == true) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.brandInk)
+        }
+        Text(
+            "Le modèle principal de ${agent?.displayName ?: "l'agent"}. Seuls les fournisseurs déjà configurés sur le serveur sont proposés.",
+            style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(horizontal = 18.dp),
+        )
+        s?.providersError?.let { Text("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = colors.danger, modifier = Modifier.padding(18.dp)) }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)) {
+            s?.providers.orEmpty().forEach { prov ->
+                item(key = "h-${prov.slug}") { SectionLabel(prov.name) }
+                items(prov.models, key = { "${prov.slug}/$it" }) { m ->
+                    val selected = agent?.model == m && agent.provider == prov.slug
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) colors.brandSelected else colors.canvas)
+                            .clickable(enabled = s?.saving == null && !selected) { vm.saveAgentModel(prov.slug, m); onBack() }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(m, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (selected) Icon(Icons.Default.Check, "Actuel", Modifier.size(18.dp), tint = colors.brandInk)
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun hostOf(url: String): String =
+    url.trim().substringAfter("://").substringBefore('/').ifBlank { "serveur" }
+
+internal fun usageText(u: AgentUsage): String {
+    val t = u.tokens
+    val tokens = when {
+        t >= 1_000_000_000 -> String.format(java.util.Locale.FRANCE, "%.1f Md", t / 1e9)
+        t >= 1_000_000 -> String.format(java.util.Locale.FRANCE, "%.1f M", t / 1e6)
+        t >= 1_000 -> String.format(java.util.Locale.FRANCE, "%.1f k", t / 1e3)
+        else -> t.toString()
+    }
+    val parts = mutableListOf("$tokens jetons")
+    u.cost?.takeIf { it > 0 }?.let { parts += String.format(java.util.Locale.FRANCE, "%.2f $", it) }
+    u.sessions?.let { parts += "$it conversation${if (it > 1) "s" else ""}" }
+    return parts.joinToString(" · ") + " — ${u.days} derniers jours"
+}
+
+/** Utilisé par les tests d'écran. */
+internal fun previewAgent() = RemoteAgent("hermes", "Hermes", "Assistant généraliste", true, "gpt-6.2-sol", "openai", 42)

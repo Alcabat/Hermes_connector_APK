@@ -20,6 +20,7 @@ import com.alcabat.hermesconnector.ui.ChatScreen
 import com.alcabat.hermesconnector.ui.ChatViewModel
 import com.alcabat.hermesconnector.ui.FileActions
 import com.alcabat.hermesconnector.ui.HermesTheme
+import com.alcabat.hermesconnector.ui.AgentSettingsScreen
 import com.alcabat.hermesconnector.ui.ProfileEditScreen
 import com.alcabat.hermesconnector.ui.ProfilesScreen
 import com.alcabat.hermesconnector.ui.Screen
@@ -91,6 +92,7 @@ class MainActivity : ComponentActivity() {
                     Screen.Chat -> ChatScreen(vm, actions)
                     Screen.Profiles -> ProfilesScreen(vm)
                     is Screen.EditProfile -> ProfileEditScreen(vm, s.profile, s.isNew)
+                    Screen.AgentSettings -> AgentSettingsScreen(vm)
                 }
             }
         }

@@ -221,17 +221,21 @@ class HermesWebClient(
      */
     suspend fun getJson(path: String, query: Map<String, String> = emptyMap()): JsonObject? = restJson(path, query, null)
 
+    /** PUT JSON authentifié (null si la route n'existe pas : 404). */
+    suspend fun putJson(path: String, body: JsonObject, query: Map<String, String> = emptyMap()): JsonObject? =
+        restJson(path, query, body, method = "PUT")
+
     /** POST JSON authentifié sur le dashboard (null si la route n'existe pas : 404). */
     suspend fun postJson(path: String, body: JsonObject, query: Map<String, String> = emptyMap(), timeoutMs: Long = 30_000): JsonObject? =
         restJson(path, query, body, timeoutMs)
 
-    private suspend fun restJson(path: String, query: Map<String, String>, post: JsonObject?, timeoutMs: Long? = null): JsonObject? = withContext(Dispatchers.IO) {
+    private suspend fun restJson(path: String, query: Map<String, String>, post: JsonObject?, timeoutMs: Long? = null, method: String = "POST"): JsonObject? = withContext(Dispatchers.IO) {
         if (!loggedIn) login()
         val u = base.newBuilder().addPathSegments(path.trimStart('/')).apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
         val client = if (timeoutMs != null) http.newBuilder().readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS).build() else http
         fun call(): Triple<Int, JsonObject?, String?> {
             val b = Request.Builder().url(u).header("Origin", origin)
-            if (post != null) b.post(post.toString().toRequestBody("application/json".toMediaType())) else b.get()
+            if (post != null) b.method(method, post.toString().toRequestBody("application/json".toMediaType())) else b.get()
             return client.newCall(b.build()).execute().use { r ->
                 val o = r.jsonBody()
                 Triple(r.code, if (r.isSuccessful) o else null, (o?.get("detail") as? JsonPrimitive)?.contentOrNull)

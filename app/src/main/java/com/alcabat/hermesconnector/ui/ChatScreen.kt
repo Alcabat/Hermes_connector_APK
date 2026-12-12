@@ -145,6 +145,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -314,7 +315,7 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
             val last = messages.lastOrNull()
             // Suit la réponse seulement si l'on est en bas : remonter pour relire n'est plus interrompu.
             val (followState, userScroll) = rememberFollowBottom(
-                listState, conv?.id, itemIndex = messages.size, lastIsUser = last?.role == Role.USER, itemCount = messages.size,
+                listState, conv?.id, itemIndex = messages.size - 1 + (if (inboxItem != null) 1 else 0), lastIsUser = last?.role == Role.USER, itemCount = messages.size,
                 progress = listOf(last?.content?.length, last?.reasoning?.length, last?.tools?.size),
             )
             var follow by followState
@@ -327,19 +328,24 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                     )
                 } else LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 16.dp),
+                    // Place sous la puce flottante de l'agent.
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 58.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize().nestedScroll(userScroll),
                 ) {
-                    if (messages.isNotEmpty()) item(key = "agent-chip") {
-                        val ib = inboxItem
-                        if (ib != null) InboxBanner(ib, profile?.name ?: "l'agent") else AgentChip(profile?.name ?: "Hermes")
-                    }
+                    inboxItem?.let { ib -> item(key = "inbox-banner") { InboxBanner(ib, profile?.name ?: "l'agent") } }
                     items(messages, key = { it.id }) { m ->
                         val live = streaming && m.id == last?.id
                         if (m.role == Role.USER) UserMessage(m, actions)
                         else AssistantMessage(m, profile?.showReasoning == true, live, actions)
                     }
+                }
+                // Puce de l'agent, fixe en haut à gauche : ouvre ses paramètres.
+                if (messages.isNotEmpty()) {
+                    AgentChip(
+                        profile?.name ?: "Hermes", onClick = { vm.openAgentSettings() },
+                        modifier = Modifier.align(Alignment.TopStart).padding(start = 18.dp, top = 8.dp),
+                    )
                 }
                 if (!follow && messages.isNotEmpty()) {
                     Box(
@@ -957,18 +963,25 @@ private fun Welcome(
 private val timeFmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.FRANCE)
 private fun clock(ts: Long) = timeFmt.format(java.util.Date(ts))
 
-/** Puce de l'agent en tête de conversation (« Hermes » dans la capture desktop). */
+/** Puce de l'agent, flottante en tête de conversation : un appui ouvre ses paramètres. */
 @Composable
-internal fun AgentChip(name: String) {
+internal fun AgentChip(name: String, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     val colors = Hermes.colors
+    val shape = RoundedCornerShape(8.dp)
     Row(
-        Modifier.clip(RoundedCornerShape(8.dp)).background(colors.fill).border(0.5.dp, colors.border, RoundedCornerShape(8.dp))
-            .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+        modifier.shadow(4.dp, shape, ambientColor = colors.border, spotColor = colors.border).clip(shape).background(colors.card)
+            .border(0.5.dp, colors.border, shape)
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = "Paramètres de l'agent", onClick = onClick) else Modifier)
+            .padding(start = 6.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Avatar(name, 24.dp)
         Spacer(Modifier.width(8.dp))
-        Text(name, style = MaterialTheme.typography.titleSmall)
+        Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
+        if (onClick != null) {
+            Spacer(Modifier.width(2.dp))
+            Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(18.dp), tint = colors.textTertiary)
+        }
     }
 }
 

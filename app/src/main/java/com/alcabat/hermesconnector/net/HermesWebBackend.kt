@@ -32,7 +32,23 @@ data class InboxItem(
 
 data class InboxPage(val items: List<InboxItem>, val unreadCount: Int)
 
-data class RemoteAgent(val name: String, val displayName: String, val description: String, val isDefault: Boolean)
+data class RemoteAgent(
+    val name: String,
+    val displayName: String,
+    val description: String,
+    val isDefault: Boolean,
+    val model: String = "",
+    val provider: String = "",
+    val skillCount: Int? = null,
+)
+
+/** SOUL.md de l'agent (ses « Instructions » dans Hermes Desktop). */
+data class AgentSoul(val content: String, val exists: Boolean)
+
+/** Consommation de l'agent sur une période (GET /api/analytics/usage). */
+data class AgentUsage(val tokens: Long, val cost: Double?, val sessions: Int?, val days: Int)
+
+data class ModelProvider(val slug: String, val name: String, val models: List<String>, val current: Boolean)
 
 /** Session ouverte : identifiant vivant + identité d'exécution (canonical). */
 data class OpenedSession(
@@ -95,8 +111,66 @@ class HermesWebBackend(val client: HermesWebClient, private val profile: String?
                 displayName = o.str("display_name")?.takeIf { it.isNotBlank() } ?: o.str("bot_title")?.takeIf { it.isNotBlank() } ?: name,
                 description = o.str("description").orEmpty(),
                 isDefault = (o["is_default"] as? JsonPrimitive)?.booleanOrNull == true,
+                model = o.str("model").orEmpty(),
+                provider = o.str("provider").orEmpty(),
+                skillCount = o2int(o["skill_count"]),
             )
         }
+    }
+
+    // ---------- Paramètres de l'agent (page « Agents › <nom> » de Hermes Desktop) ----------
+
+    /** L'agent de ce backend : celui nommé, ou l'agent par défaut du serveur. */
+    suspend fun currentAgent(): RemoteAgent? {
+        val all = listAgents() ?: return null
+        return if (agent != null) all.firstOrNull { it.name == agent } else all.firstOrNull { it.isDefault }
+    }
+
+    private fun agentPath(name: String, leaf: String): String {
+        if (!AGENT_NAME.matches(name)) throw HermesWebException("Nom d'agent invalide.")
+        return "api/profiles/$name/$leaf"
+    }
+
+    suspend fun soul(name: String): AgentSoul? {
+        val o = client.getJson(agentPath(name, "soul")) ?: return null
+        return AgentSoul(o.str("content").orEmpty(), (o["exists"] as? JsonPrimitive)?.booleanOrNull == true)
+    }
+
+    suspend fun saveSoul(name: String, content: String) {
+        client.putJson(agentPath(name, "soul"), buildJsonObject { put("content", content) })
+            ?: throw HermesWebException("Ce serveur ne permet pas de modifier les instructions.")
+    }
+
+    suspend fun saveDescription(name: String, description: String) {
+        client.putJson(agentPath(name, "description"), buildJsonObject { put("description", description.trim()) })
+            ?: throw HermesWebException("Ce serveur ne permet pas de modifier la description.")
+    }
+
+    suspend fun saveModel(name: String, provider: String, model: String) {
+        client.putJson(agentPath(name, "model"), buildJsonObject { put("provider", provider); put("model", model) })
+            ?: throw HermesWebException("Ce serveur ne permet pas de changer le modèle.")
+    }
+
+    private fun scope(): Map<String, String> = agent?.let { mapOf("profile" to it) }.orEmpty()
+
+    suspend fun usage(days: Int = 30): AgentUsage? {
+        val o = client.getJson("api/analytics/usage", scope() + ("days" to days.toString())) ?: return null
+        val t = o["totals"] as? JsonObject ?: return null
+        fun n(k: String) = (t[k] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+        val tokens = (n("total_input") ?: 0.0) + (n("total_output") ?: 0.0) + (n("total_cache_read") ?: 0.0)
+        return AgentUsage(tokens.toLong(), n("total_actual_cost") ?: n("total_estimated_cost"), n("total_sessions")?.toInt(), days)
+    }
+
+    /** Fournisseurs authentifiés et leurs modèles (GET /api/model/options). */
+    suspend fun modelOptions(): List<ModelProvider>? {
+        val o = client.getJson("api/model/options", scope()) ?: return null
+        return (o["providers"] as? JsonArray).orEmpty().mapNotNull { r ->
+            val p = r as? JsonObject ?: return@mapNotNull null
+            val slug = p.str("slug")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            if ((p["authenticated"] as? JsonPrimitive)?.booleanOrNull == false) return@mapNotNull null
+            val models = (p["models"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ModelProvider(slug, p.str("name") ?: slug, models, (p["is_current"] as? JsonPrimitive)?.booleanOrNull == true)
+        }.filter { it.models.isNotEmpty() }
     }
 
     private fun seconds(v: Double?) = v?.let { if (it < 1e12) (it * 1000).toLong() else it.toLong() }
@@ -375,6 +449,7 @@ class HermesWebBackend(val client: HermesWebClient, private val profile: String?
     }
 
     companion object {
+        private val AGENT_NAME = Regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
         fun transcript(arr: JsonArray?): List<ChatMessage> = arr.orEmpty().mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
             val role = when (o.str("role")) { "user" -> Role.USER; "assistant" -> Role.ASSISTANT; else -> return@mapNotNull null }

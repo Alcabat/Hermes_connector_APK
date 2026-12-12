@@ -19,6 +19,9 @@ import com.alcabat.hermesconnector.net.ConnectionTest
 import com.alcabat.hermesconnector.net.GatewayEvent
 import com.alcabat.hermesconnector.net.HermesWebBackend
 import com.alcabat.hermesconnector.net.RemoteAgent
+import com.alcabat.hermesconnector.net.AgentSoul
+import com.alcabat.hermesconnector.net.AgentUsage
+import com.alcabat.hermesconnector.net.ModelProvider
 import com.alcabat.hermesconnector.net.InboxItem
 import com.alcabat.hermesconnector.net.HermesWebClient
 import com.alcabat.hermesconnector.net.HermesWebException
@@ -57,6 +60,8 @@ sealed interface Screen {
     data object Chat : Screen
     data object Profiles : Screen
     data class EditProfile(val profile: Profile, val isNew: Boolean) : Screen
+    /** Paramètres de l'agent du profil actif (page « Agents › <nom> » de Hermes Desktop). */
+    data object AgentSettings : Screen
 }
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
@@ -328,6 +333,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _screen.value = when (_screen.value) {
             is Screen.EditProfile -> if (profiles.value.isEmpty()) _screen.value else Screen.Profiles
             Screen.Profiles -> Screen.Chat
+            Screen.AgentSettings -> Screen.Chat
             Screen.Chat -> Screen.Chat
         }
         _testResult.value = null
@@ -1007,6 +1013,105 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearAgentImport() { _agentImport.value = null }
+
+    // ---------- Paramètres de l'agent ----------
+    data class AgentSettingsState(
+        val profileId: String,
+        val loading: Boolean = true,
+        val error: String? = null,
+        val agent: RemoteAgent? = null,
+        val soul: AgentSoul? = null,
+        val usage: AgentUsage? = null,
+        val providers: List<ModelProvider>? = null,
+        val providersLoading: Boolean = false,
+        val providersError: String? = null,
+        /** Champ en cours d'enregistrement : "soul", "description" ou "model". */
+        val saving: String? = null,
+    )
+    private val _agentSettings = MutableStateFlow<AgentSettingsState?>(null)
+    val agentSettings = _agentSettings.asStateFlow()
+
+    /** Ouvre les paramètres de l'agent ; un profil OpenAI n'a que ses réglages locaux. */
+    fun openAgentSettings() {
+        val p = activeProfile.value ?: return
+        if (!p.isWeb) { navigate(Screen.EditProfile(p, false)); return }
+        navigate(Screen.AgentSettings)
+        loadAgentSettings()
+    }
+
+    private inline fun updateSettings(id: String, f: (AgentSettingsState) -> AgentSettingsState) {
+        _agentSettings.update { s -> if (s?.profileId == id) f(s) else s }
+    }
+
+    fun loadAgentSettings() {
+        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        if (!localNetworkOk(p) { loadAgentSettings() }) return
+        _agentSettings.value = AgentSettingsState(p.id)
+        viewModelScope.launch {
+            val backend = backendFor(p)
+            try {
+                val agent = backend.currentAgent()
+                    ?: throw HermesWebException(if (p.hermesProfile.isBlank()) "Le serveur ne publie pas ses agents (version de Hermes trop ancienne ?)." else "Agent « ${p.hermesProfile} » introuvable sur ce serveur.")
+                updateSettings(p.id) { it.copy(agent = agent) }
+                val soul = runCatching { backend.soul(agent.name) }.getOrNull()
+                val usage = runCatching { backend.usage() }.getOrNull()
+                updateSettings(p.id) { it.copy(loading = false, soul = soul, usage = usage) }
+            } catch (e: HermesWebException) {
+                updateSettings(p.id) { it.copy(loading = false, error = e.message) }
+            }
+        }
+    }
+
+    private fun saveSetting(field: String, done: String, block: suspend (HermesWebBackend, RemoteAgent) -> Unit, after: (AgentSettingsState) -> AgentSettingsState) {
+        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        val agent = _agentSettings.value?.takeIf { it.profileId == p.id }?.agent ?: return
+        updateSettings(p.id) { it.copy(saving = field) }
+        viewModelScope.launch {
+            try {
+                block(backendFor(p), agent)
+                updateSettings(p.id) { after(it).copy(saving = null) }
+                _toast.value = done
+            } catch (e: HermesWebException) {
+                updateSettings(p.id) { it.copy(saving = null) }
+                _toast.value = e.message ?: "Enregistrement impossible"
+            }
+        }
+    }
+
+    fun saveAgentSoul(content: String) = saveSetting("soul", "Instructions enregistrées", { b, a -> b.saveSoul(a.name, content) }) {
+        it.copy(soul = AgentSoul(content, true))
+    }
+
+    fun saveAgentDescription(text: String) = saveSetting("description", "Description enregistrée", { b, a -> b.saveDescription(a.name, text) }) {
+        it.copy(agent = it.agent?.copy(description = text.trim()))
+    }
+
+    fun saveAgentModel(provider: String, model: String) = saveSetting("model", "Modèle : $model", { b, a -> b.saveModel(a.name, provider, model) }) {
+        it.copy(agent = it.agent?.copy(provider = provider, model = model))
+    }
+
+    fun loadModelOptions() {
+        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        if (_agentSettings.value?.profileId != p.id) return
+        updateSettings(p.id) { it.copy(providersLoading = true, providersError = null) }
+        viewModelScope.launch {
+            try {
+                val list = backendFor(p).modelOptions()
+                updateSettings(p.id) {
+                    it.copy(
+                        providersLoading = false, providers = list.orEmpty(),
+                        providersError = when {
+                            list == null -> "Ce serveur ne publie pas la liste des modèles."
+                            list.isEmpty() -> "Aucun fournisseur configuré sur le serveur."
+                            else -> null
+                        },
+                    )
+                }
+            } catch (e: HermesWebException) {
+                updateSettings(p.id) { it.copy(providersLoading = false, providersError = e.message) }
+            }
+        }
+    }
 
     /** Nom d'agent envoyé au serveur : vide pour l'agent par défaut (pas de routage). */
     private fun RemoteAgent.route() = if (isDefault) "" else name
