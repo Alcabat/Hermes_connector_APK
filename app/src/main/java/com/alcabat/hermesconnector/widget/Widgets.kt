@@ -26,6 +26,13 @@ import androidx.glance.currentState
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.datastore.preferences.core.longPreferencesKey
 import kotlinx.coroutines.sync.Mutex
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import com.alcabat.hermesconnector.net.HermesWebException
 import kotlinx.coroutines.sync.withLock
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
@@ -168,14 +175,13 @@ private fun Header(title: String, subtitle: String?, onRefresh: Boolean = false)
 /** Bouton ↻ : relecture forcée pour ce widget (stats), puis redessin de tous les widgets. */
 class RefreshAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        runCatching { updateAppWidgetState(context, glanceId) { it[FORCE_KEY] = System.currentTimeMillis() } }
+        StatsRefreshWorker.enqueue(context, force = true)
         WidgetActions.refreshAll(context)
     }
 }
 
 /** Clés d'état Glance : changer leur valeur garantit le redessin d'une session déjà ouverte. */
 private val VERSION_KEY = longPreferencesKey("v")
-private val FORCE_KEY = longPreferencesKey("force")
 
 /** Pousse un changement dans la session Glance du widget (si elle tourne) puis le redessine. */
 private suspend fun push(ctx: Context, w: GlanceAppWidget, id: GlanceId) {
@@ -385,27 +391,43 @@ class StatsWidget : GlanceAppWidget() {
             return HermesWebClient(p.baseUrl, p.username, p.password).also { clients[p.id] = fp to it }
         }
 
-        /** Relit sur le serveur les valeurs périmées (une seule lecture à la fois, toutes instances confondues). */
+        /** Vrai pendant une lecture (affiche « Mise à jour… »). */
+        val refreshing = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+        /** Agents visés par un widget de stats. */
+        fun targetsOf(ctx: Context, cfg: WidgetConfig): List<Profile> =
+            (if (cfg.profileId == WidgetStore.ALL) profiles(ctx) else listOfNotNull(resolveProfile(ctx, cfg)))
+                .filter { it.serverType == ServerType.WEB }
+                .distinctBy { listOf(it.baseUrl.trim().trimEnd('/'), it.username, it.hermesProfile.trim()) }
+
+        fun isStale(s: WStats?) = s == null || System.currentTimeMillis() - s.at > FRESH_MS
+
+        /** Relit sur le serveur les valeurs périmées (une seule lecture à la fois). */
         suspend fun refresh(ctx: Context, targets: List<Profile>, days: Int, force: Boolean) = lock.withLock {
             val snap = WidgetStore.snapshot(ctx)
             targets.forEach { p ->
                 val key = WidgetStore.statsKey(p.id, days)
                 val now = System.currentTimeMillis()
-                val cached = snap.stats[key]
                 val last = lastTry[key] ?: 0L
-                val due = if (force) now - last > 5_000 else (cached == null || now - cached.at > FRESH_MS) && now - last > RETRY_MS
+                val due = if (force) now - last > 3_000 else isStale(snap.stats[key]) && now - last > RETRY_MS
                 if (!due) return@forEach
                 lastTry[key] = now
-                fetch(p, days)?.let { s -> WidgetStore.update(ctx) { it.copy(stats = it.stats + (key to s)) } }
+                val r = fetch(p, days)
+                WidgetStore.update(ctx) { st ->
+                    r.fold(
+                        { s -> st.copy(stats = st.stats + (key to s), statsError = st.statsError - key) },
+                        { e -> st.copy(statsError = st.statsError + (key to (e.message ?: "Erreur inconnue").take(120))) },
+                    )
+                }
             }
         }
 
-        private suspend fun fetch(p: Profile, days: Int): WStats? = withContext(Dispatchers.IO) {
-            withTimeoutOrNull(20_000) {
-                runCatching { HermesWebBackend(clientFor(p), p.hermesProfile).usage(days) }
-                    .onFailure { clients.remove(p.id)?.second?.close(logout = false) }
-                    .getOrNull()
-            }?.let { u -> WStats(u.tokens, u.cost, u.sessions, u.apiCalls, days, System.currentTimeMillis()) }
+        private suspend fun fetch(p: Profile, days: Int): Result<WStats> = withContext(Dispatchers.IO) {
+            val r = withTimeoutOrNull(25_000) {
+                runCatching { HermesWebBackend(clientFor(p), p.hermesProfile).usage(days) ?: throw HermesWebException("Statistiques non publiées par ce serveur.") }
+            } ?: Result.failure(HermesWebException("Délai dépassé : serveur injoignable ?"))
+            r.onFailure { clients.remove(p.id)?.second?.close(logout = false) }
+                .map { u -> WStats(u.tokens, u.cost, u.sessions, u.apiCalls, days, System.currentTimeMillis()) }
         }
     }
 
@@ -418,24 +440,15 @@ class StatsWidget : GlanceAppWidget() {
             val cfg = remember(v) { WidgetStore.config(context, wid) }
             val snap = remember(v) { WidgetStore.snapshot(context) }
             val all = cfg.profileId == WidgetStore.ALL
-            val targets = remember(v) {
-                (if (all) profiles(context) else listOfNotNull(resolveProfile(context, cfg)))
-                    .filter { it.serverType == ServerType.WEB }
-                    .distinctBy { listOf(it.baseUrl.trim().trimEnd('/'), it.username, it.hermesProfile.trim()) }
-            }
+            val targets = remember(v) { targetsOf(context, cfg) }
             val per = targets.associateWith { snap.stats[WidgetStore.statsKey(it.id, cfg.days)] }
-            var loading by remember { mutableStateOf(false) }
-            // Relecture sur le serveur : à l'ouverture, au changement de réglage ou via ↻ — pas à
-            // chaque changement dans l'appli (sinon reconnexions en rafale et blocage du serveur).
-            val forcedAt = currentState(FORCE_KEY) ?: 0L
+            val error = targets.firstNotNullOfOrNull { snap.statsError[WidgetStore.statsKey(it.id, cfg.days)] }
+            val loading = refreshing.collectAsState().value
+            // La lecture réseau se fait dans une tâche WorkManager (indépendante de la durée de vie
+            // de l'affichage) : demandée ici si les valeurs sont périmées, ou par le bouton ↻.
             val targetIds = targets.map { it.id }
-            LaunchedEffect(targetIds, cfg.days, forcedAt) {
-                loading = true
-                try {
-                    refresh(context, targets, cfg.days, force = System.currentTimeMillis() - forcedAt < 60_000)
-                } finally {
-                    loading = false
-                }
+            LaunchedEffect(targetIds, cfg.days) {
+                if (per.values.any { isStale(it) }) StatsRefreshWorker.enqueue(context, force = false)
             }
             val known = per.values.filterNotNull()
             val tokens = known.sumOf { it.tokens }
@@ -460,7 +473,8 @@ class StatsWidget : GlanceAppWidget() {
                                 when {
                                     targets.isEmpty() -> "Aucun agent Hermes Web."
                                     loading -> "Chargement…"
-                                    else -> "Serveur injoignable pour l'instant."
+                                    error != null -> "Échec : $error"
+                                    else -> "En attente du serveur…"
                                 },
                                 style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp),
                             )
@@ -484,6 +498,9 @@ class StatsWidget : GlanceAppWidget() {
                                 }
                             }
                             Spacer(GlanceModifier.defaultWeight())
+                            if (!loading && error != null) {
+                                Text("⚠ $error", maxLines = if (compact) 1 else 2, style = TextStyle(color = Warning, fontSize = 10.sp))
+                            }
                             (if (loading) "Mise à jour…" else oldest?.let { "Mis à jour " + ago(it) })?.let {
                                 Text(it, maxLines = 1, style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 10.sp))
                             }
@@ -501,6 +518,40 @@ internal fun tokensText(t: Long): String = when {
     t >= 1_000_000 -> String.format(java.util.Locale.FRANCE, "%.1f M jetons", t / 1e6)
     t >= 1_000 -> String.format(java.util.Locale.FRANCE, "%.1f k jetons", t / 1e3)
     else -> "$t jetons"
+}
+
+/** Lecture des stats en tâche de fond, pour tous les widgets de stats posés. */
+class StatsRefreshWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        val ctx = applicationContext
+        val force = inputData.getBoolean(KEY_FORCE, false)
+        val ids = runCatching { AppWidgetManager.getInstance(ctx).getAppWidgetIds(ComponentName(ctx, StatsWidgetReceiver::class.java)) }.getOrDefault(IntArray(0))
+        StatsWidget.refreshing.value = true
+        WidgetStore.touch()
+        try {
+            // Regroupé par période : chaque agent n'est lu qu'une fois par période.
+            ids.map { WidgetStore.config(ctx, it) }.groupBy { it.days }.forEach { (days, cfgs) ->
+                val targets = cfgs.flatMap { StatsWidget.targetsOf(ctx, it) }.distinctBy { it.id }
+                StatsWidget.refresh(ctx, targets, days, force)
+            }
+        } finally {
+            StatsWidget.refreshing.value = false
+        }
+        WidgetActions.refreshAll(ctx)
+        return Result.success()
+    }
+
+    companion object {
+        private const val KEY_FORCE = "force"
+        fun enqueue(ctx: Context, force: Boolean) {
+            val req = OneTimeWorkRequestBuilder<StatsRefreshWorker>().setInputData(workDataOf(KEY_FORCE to force)).build()
+            runCatching {
+                WorkManager.getInstance(ctx).enqueueUniqueWork(
+                    "hermes-stats-refresh", if (force) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, req,
+                )
+            }
+        }
+    }
 }
 
 class StatsWidgetReceiver : GlanceAppWidgetReceiver() {

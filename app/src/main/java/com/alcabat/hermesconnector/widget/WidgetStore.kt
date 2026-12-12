@@ -39,6 +39,8 @@ data class WidgetSnapshot(
     val recents: Map<String, List<WConv>> = emptyMap(),
     val status: Map<String, String> = emptyMap(),
     val stats: Map<String, WStats> = emptyMap(),
+    /** Dernier échec de lecture des stats (clé [WidgetStore.statsKey]) ; effacé au prochain succès. */
+    val statsError: Map<String, String> = emptyMap(),
 )
 
 /** Réglages d'un widget posé sur l'écran d'accueil. */
