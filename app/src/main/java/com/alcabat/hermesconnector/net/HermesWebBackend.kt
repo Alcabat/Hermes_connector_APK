@@ -48,6 +48,20 @@ data class AgentSoul(val content: String, val exists: Boolean)
 /** Consommation de l'agent sur une période (GET /api/analytics/usage). */
 data class AgentUsage(val tokens: Long, val cost: Double?, val sessions: Int?, val days: Int)
 
+/** Une capacité activable de l'agent : compétence, outil (toolset) ou appli connectée (serveur MCP). */
+data class AgentCapability(
+    val kind: Kind,
+    val name: String,
+    val label: String,
+    val description: String,
+    val enabled: Boolean,
+    /** Compétence : catégorie ; outil : clés configurées ou non ; appli : transport. */
+    val group: String = "",
+    val detail: String = "",
+) {
+    enum class Kind { SKILL, TOOLSET, APP }
+}
+
 data class ModelProvider(val slug: String, val name: String, val models: List<String>, val current: Boolean)
 
 /** Session ouverte : identifiant vivant + identité d'exécution (canonical). */
@@ -159,6 +173,57 @@ class HermesWebBackend(val client: HermesWebClient, private val profile: String?
         fun n(k: String) = (t[k] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
         val tokens = (n("total_input") ?: 0.0) + (n("total_output") ?: 0.0) + (n("total_cache_read") ?: 0.0)
         return AgentUsage(tokens.toLong(), n("total_actual_cost") ?: n("total_estimated_cost"), n("total_sessions")?.toInt(), days)
+    }
+
+    // ---------- Compétences, outils et applis connectées ----------
+
+    private suspend fun getArray(path: String): JsonArray? {
+        // Ces routes renvoient une liste JSON brute ou un objet { servers: [...] }.
+        return client.getJsonAny(path, scope())?.let { e -> e as? JsonArray ?: (e as? JsonObject)?.values?.firstOrNull { it is JsonArray } as? JsonArray }
+    }
+
+    suspend fun skills(): List<AgentCapability>? = getArray("api/skills")?.mapNotNull { r ->
+        val o = r as? JsonObject ?: return@mapNotNull null
+        val name = o.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        AgentCapability(
+            AgentCapability.Kind.SKILL, name, name, o.str("description").orEmpty(),
+            (o["enabled"] as? JsonPrimitive)?.booleanOrNull != false, group = o.str("category").orEmpty(),
+        )
+    }?.sortedWith(compareBy({ it.group.ifBlank { "~" }.lowercase() }, { it.name.lowercase() }))
+
+    suspend fun toolsets(): List<AgentCapability>? = getArray("api/tools/toolsets")?.mapNotNull { r ->
+        val o = r as? JsonObject ?: return@mapNotNull null
+        val name = o.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val configured = (o["configured"] as? JsonPrimitive)?.booleanOrNull
+        AgentCapability(
+            AgentCapability.Kind.TOOLSET, name, o.str("label")?.takeIf { it.isNotBlank() } ?: name, o.str("description").orEmpty(),
+            (o["enabled"] as? JsonPrimitive)?.booleanOrNull == true,
+            detail = if (configured == false) "Clés à configurer sur le serveur" else "",
+        )
+    }
+
+    /** Serveurs MCP : seuls nom, transport et état sont lus (jamais l'environnement, qui peut contenir des secrets). */
+    suspend fun apps(): List<AgentCapability>? = getArray("api/mcp/servers")?.mapNotNull { r ->
+        val o = r as? JsonObject ?: return@mapNotNull null
+        val name = o.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val tools = (o["tools"] as? JsonArray)?.size
+        AgentCapability(
+            AgentCapability.Kind.APP, name, name, o.str("description").orEmpty(),
+            (o["enabled"] as? JsonPrimitive)?.booleanOrNull != false,
+            group = o.str("transport").orEmpty(),
+            detail = tools?.let { "$it outil${if (it > 1) "s" else ""} autorisé${if (it > 1) "s" else ""}" }.orEmpty(),
+        )
+    }
+
+    suspend fun setEnabled(c: AgentCapability, enabled: Boolean) {
+        if (!CAPABILITY_NAME.matches(c.name)) throw HermesWebException("Nom invalide : ${c.name.take(40)}")
+        val body = buildJsonObject { put("enabled", enabled) }
+        val res = when (c.kind) {
+            AgentCapability.Kind.SKILL -> client.putJson("api/skills/toggle", buildJsonObject { put("name", c.name); put("enabled", enabled) }, scope())
+            AgentCapability.Kind.TOOLSET -> client.putJson("api/tools/toolsets/${c.name}", body, scope())
+            AgentCapability.Kind.APP -> client.putJson("api/mcp/servers/${c.name}/enabled", body, scope())
+        }
+        res ?: throw HermesWebException("« ${c.label} » est introuvable sur le serveur.")
     }
 
     /** Fournisseurs authentifiés et leurs modèles (GET /api/model/options). */
@@ -450,6 +515,8 @@ class HermesWebBackend(val client: HermesWebClient, private val profile: String?
 
     companion object {
         private val AGENT_NAME = Regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+        /** Nom de compétence, d'outil ou de serveur MCP placé dans un chemin d'URL : ni « / » ni « .. ». */
+        private val CAPABILITY_NAME = Regex("^[A-Za-z0-9_@:][A-Za-z0-9_.:@+-]{0,127}$")
         fun transcript(arr: JsonArray?): List<ChatMessage> = arr.orEmpty().mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
             val role = when (o.str("role")) { "user" -> Role.USER; "assistant" -> Role.ASSISTANT; else -> return@mapNotNull null }

@@ -40,6 +40,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -105,18 +109,22 @@ private fun parseInline(text: String, out: MutableList<Block>) {
 private fun meaningful(s: String) = s.any { it.isLetterOrDigit() }
 
 /** Markdown minimal : titres, gras, italique, code en ligne, puces. */
-fun markdownToAnnotated(text: String, codeBg: androidx.compose.ui.graphics.Color): AnnotatedString = buildAnnotatedString {
+fun markdownToAnnotated(
+    text: String, codeBg: androidx.compose.ui.graphics.Color,
+    linkColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color(0xFF8585FF),
+): AnnotatedString = buildAnnotatedString {
+    val links = TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
     val lines = text.split('\n')
     lines.forEachIndexed { i, rawLine ->
         var line = rawLine
         val heading = mdHeading.find(line)
         if (heading != null) {
             withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = (20 - heading.groupValues[1].length * 1.5).sp)) {
-                appendInline(heading.groupValues[2], codeBg)
+                appendInline(heading.groupValues[2], codeBg, links)
             }
         } else {
             mdBullet.find(line)?.let { line = it.groupValues[1] + "• " + line.substring(it.range.last + 1) }
-            appendInline(line, codeBg)
+            appendInline(line, codeBg, links)
         }
         if (i < lines.lastIndex) append('\n')
     }
@@ -126,23 +134,49 @@ private val mdHeading = Regex("^(#{1,6})\\s+(.*)")
 private val mdBullet = Regex("^(\\s*)[-*+]\\s+")
 private val inline = Regex("(\\*\\*[^*]+\\*\\*|__[^_]+__|`[^`]+`|\\*[^*\\s][^*]*\\*|\\[[^\\]]+]\\([^)]+\\))")
 
-private fun AnnotatedString.Builder.appendInline(s: String, codeBg: androidx.compose.ui.graphics.Color) {
+/** URL nue dans le texte (http/https seulement : aucun autre schéma n'est rendu cliquable). */
+private val bareUrl = Regex("https?://[^\\s<>\"'`]+", RegexOption.IGNORE_CASE)
+
+internal fun safeUrl(u: String): String? = u.trim().takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+
+/** Ajoute du texte en rendant les URL nues cliquables (ponctuation finale exclue). */
+internal fun AnnotatedString.Builder.appendLinkified(s: String, links: TextLinkStyles) {
+    var pos = 0
+    for (m in bareUrl.findAll(s)) {
+        var url = m.value.trimEnd('.', ',', ';', ':', '!', '?', '»', '*', '_')
+        // Parenthèse fermante finale : seulement si elle n'est pas ouverte dans l'URL.
+        while (url.endsWith(")") && url.count { it == '(' } < url.count { it == ')' }) url = url.dropLast(1)
+        append(s.substring(pos, m.range.first))
+        withLink(LinkAnnotation.Url(url, links)) { append(url) }
+        pos = m.range.first + url.length
+    }
+    append(s.substring(pos))
+}
+
+/** Texte brut (messages de l'utilisateur) avec liens cliquables. */
+fun linkify(text: String, linkColor: androidx.compose.ui.graphics.Color): AnnotatedString = buildAnnotatedString {
+    appendLinkified(text, TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)))
+}
+
+private fun AnnotatedString.Builder.appendInline(s: String, codeBg: androidx.compose.ui.graphics.Color, links: TextLinkStyles) {
     var pos = 0
     for (m in inline.findAll(s)) {
-        append(s.substring(pos, m.range.first))
+        appendLinkified(s.substring(pos, m.range.first), links)
         val t = m.value
         when {
-            t.startsWith("**") || t.startsWith("__") -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(t.drop(2).dropLast(2)) }
+            t.startsWith("**") || t.startsWith("__") -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { appendInline(t.drop(2).dropLast(2), codeBg, links) }
             t.startsWith("`") -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg)) { append(t.drop(1).dropLast(1)) }
-            t.startsWith("[") -> withStyle(SpanStyle(fontWeight = FontWeight.Medium, fontStyle = FontStyle.Italic)) {
-                append(t.substringAfter('[').substringBefore("]("))
-                append(" (" + t.substringAfter("](").dropLast(1) + ")")
+            t.startsWith("[") -> {
+                val label = t.substringAfter('[').substringBefore("](")
+                val url = safeUrl(t.substringAfter("](").dropLast(1).substringBefore(' '))
+                if (url != null) withLink(LinkAnnotation.Url(url, links)) { append(label) }
+                else append(label + " (" + t.substringAfter("](").dropLast(1) + ")")
             }
-            else -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(t.drop(1).dropLast(1)) }
+            else -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInline(t.drop(1).dropLast(1), codeBg, links) }
         }
         pos = m.range.last + 1
     }
-    append(s.substring(pos))
+    appendLinkified(s.substring(pos), links)
 }
 
 /** Actions de fichiers reçus : enregistrer ou partager. */
@@ -162,7 +196,8 @@ fun AssistantContent(text: String, actions: FileActions, live: Boolean = false) 
         blocks.forEach { b ->
             when (b) {
                 is Block.Text -> {
-                    val annotated = remember(b.text, codeBg) { markdownToAnnotated(b.text, codeBg) }
+                    val linkColor = Hermes.colors.brandInk
+                    val annotated = remember(b.text, codeBg, linkColor) { markdownToAnnotated(b.text, codeBg, linkColor) }
                     SelectionContainer { Text(annotated, style = MaterialTheme.typography.bodyLarge) }
                 }
                 is Block.Code -> CodeBlock(b, actions)

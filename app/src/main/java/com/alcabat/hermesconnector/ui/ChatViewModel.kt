@@ -20,6 +20,7 @@ import com.alcabat.hermesconnector.net.GatewayEvent
 import com.alcabat.hermesconnector.net.HermesWebBackend
 import com.alcabat.hermesconnector.net.RemoteAgent
 import com.alcabat.hermesconnector.net.AgentSoul
+import com.alcabat.hermesconnector.net.AgentCapability
 import com.alcabat.hermesconnector.net.AgentUsage
 import com.alcabat.hermesconnector.net.ModelProvider
 import com.alcabat.hermesconnector.net.InboxItem
@@ -1027,6 +1028,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val providersError: String? = null,
         /** Champ en cours d'enregistrement : "soul", "description" ou "model". */
         val saving: String? = null,
+        /** Compétences, outils et applis connectées ; null = route absente sur ce serveur. */
+        val skills: List<AgentCapability>? = null,
+        val toolsets: List<AgentCapability>? = null,
+        val apps: List<AgentCapability>? = null,
+        val capsLoading: Boolean = false,
+        /** Capacités dont la bascule est en cours d'envoi (clé : kind/nom). */
+        val toggling: Set<String> = emptySet(),
     )
     private val _agentSettings = MutableStateFlow<AgentSettingsState?>(null)
     val agentSettings = _agentSettings.asStateFlow()
@@ -1056,8 +1064,46 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val soul = runCatching { backend.soul(agent.name) }.getOrNull()
                 val usage = runCatching { backend.usage() }.getOrNull()
                 updateSettings(p.id) { it.copy(loading = false, soul = soul, usage = usage) }
+                loadCapabilities(p, backend)
             } catch (e: HermesWebException) {
                 updateSettings(p.id) { it.copy(loading = false, error = e.message) }
+            }
+        }
+    }
+
+    private suspend fun loadCapabilities(p: Profile, backend: HermesWebBackend) {
+        updateSettings(p.id) { it.copy(capsLoading = true) }
+        val skills = runCatching { backend.skills() }.getOrNull()
+        updateSettings(p.id) { it.copy(skills = skills) }
+        val apps = runCatching { backend.apps() }.getOrNull()
+        updateSettings(p.id) { it.copy(apps = apps) }
+        val tools = runCatching { backend.toolsets() }.getOrNull()
+        updateSettings(p.id) { it.copy(toolsets = tools, capsLoading = false) }
+    }
+
+    private fun AgentCapability.key() = "${kind.name}/$name"
+
+    private fun AgentSettingsState.replace(c: AgentCapability): AgentSettingsState {
+        fun List<AgentCapability>?.swap() = this?.map { if (it.kind == c.kind && it.name == c.name) c else it }
+        return when (c.kind) {
+            AgentCapability.Kind.SKILL -> copy(skills = skills.swap())
+            AgentCapability.Kind.TOOLSET -> copy(toolsets = toolsets.swap())
+            AgentCapability.Kind.APP -> copy(apps = apps.swap())
+        }
+    }
+
+    /** Active ou désactive une compétence, un outil ou une appli (affichage immédiat, annulé si le serveur refuse). */
+    fun setCapability(c: AgentCapability, enabled: Boolean) {
+        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        if (_agentSettings.value?.profileId != p.id || c.key() in _agentSettings.value!!.toggling) return
+        updateSettings(p.id) { it.replace(c.copy(enabled = enabled)).copy(toggling = it.toggling + c.key()) }
+        viewModelScope.launch {
+            try {
+                backendFor(p).setEnabled(c, enabled)
+                updateSettings(p.id) { it.copy(toggling = it.toggling - c.key()) }
+            } catch (e: HermesWebException) {
+                updateSettings(p.id) { it.replace(c).copy(toggling = it.toggling - c.key()) }
+                _toast.value = e.message ?: "Modification impossible"
             }
         }
     }

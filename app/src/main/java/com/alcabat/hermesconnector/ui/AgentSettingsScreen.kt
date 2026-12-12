@@ -29,7 +29,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Description
@@ -45,6 +48,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alcabat.hermesconnector.data.Profile
 import com.alcabat.hermesconnector.net.AgentUsage
+import com.alcabat.hermesconnector.net.AgentCapability
 import com.alcabat.hermesconnector.net.RemoteAgent
 
 /**
@@ -98,6 +104,10 @@ fun AgentSettingsScreen(vm: ChatViewModel) {
             onSave = { vm.saveAgentSoul(it); editing = null },
         )
         "model" -> ModelPicker(vm, s, onBack = { editing = null })
+        "skills", "apps", "tools" -> CapabilityList(
+            kind = editing!!, s = s, onBack = { editing = null },
+            onRefresh = { vm.loadAgentSettings() }, onToggle = { c, on -> vm.setCapability(c, on) },
+        )
         else -> AgentOverview(
             p, s, onBack = { vm.back() }, onRefresh = { vm.loadAgentSettings() },
             onEdit = { editing = it; if (it == "model") vm.loadModelOptions() },
@@ -192,8 +202,19 @@ internal fun AgentOverview(
             SectionLabel("Ce qu'il peut utiliser")
             SettingsGroup {
                 SettingRow(
+                    Icons.Default.Apps, "Applis connectées", capsSummary(s?.apps, s?.capsLoading == true, "appli", "applis"),
+                    onClick = if (s?.apps != null) ({ onEdit("apps") }) else null,
+                )
+                SettingRow(
                     Icons.Default.Extension, "Compétences",
-                    agent?.skillCount?.let { "$it compétence${if (it > 1) "s" else ""} installée${if (it > 1) "s" else ""}" } ?: "—",
+                    s?.skills?.let { capsSummary(it, false, "compétence", "compétences") }
+                        ?: agent?.skillCount?.let { "$it compétence${if (it > 1) "s" else ""} installée${if (it > 1) "s" else ""}" }
+                        ?: if (s?.capsLoading == true) "…" else "—",
+                    onClick = if (s?.skills != null) ({ onEdit("skills") }) else null,
+                )
+                SettingRow(
+                    Icons.Default.Build, "Outils", capsSummary(s?.toolsets, s?.capsLoading == true, "outil", "outils"),
+                    onClick = if (s?.toolsets != null) ({ onEdit("tools") }) else null,
                 )
             }
 
@@ -322,6 +343,87 @@ private fun ModelPicker(vm: ChatViewModel, s: ChatViewModel.AgentSettingsState?,
                     ) {
                         Text(m, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (selected) Icon(Icons.Default.Check, "Actuel", Modifier.size(18.dp), tint = colors.brandInk)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun capsSummary(list: List<AgentCapability>?, loading: Boolean, one: String, many: String): String {
+    val fem = one != "outil"
+    return when {
+        list == null -> if (loading) "…" else "Indisponible sur ce serveur"
+        list.isEmpty() -> (if (fem) "Aucune " else "Aucun ") + one
+        else -> {
+            val on = list.count { it.enabled }
+            "$on ${if (on > 1) many else one} ${if (fem) "active" else "actif"}${if (on > 1) "s" else ""} sur ${list.size}"
+        }
+    }
+}
+
+/**
+ * Liste de compétences, d'outils ou d'applis connectées, avec recherche et un interrupteur
+ * par ligne : c'est la configuration de l'agent sur le serveur qui change.
+ */
+@Composable
+internal fun CapabilityList(
+    kind: String, s: ChatViewModel.AgentSettingsState?, onBack: () -> Unit, onRefresh: () -> Unit,
+    onToggle: (AgentCapability, Boolean) -> Unit,
+) {
+    val colors = Hermes.colors
+    val (title, hint, list) = when (kind) {
+        "skills" -> Triple("Compétences", "Savoir-faire que l'agent peut charger quand une tâche s'y prête. Une compétence désactivée ne lui est plus proposée.", s?.skills)
+        "apps" -> Triple("Applis connectées", "Serveurs MCP branchés sur l'agent (mail, agenda, domotique…). L'ajout et l'authentification se font depuis Hermes Desktop.", s?.apps)
+        else -> Triple("Outils", "Familles d'outils intégrés (terminal, web, fichiers…). Un outil désactivé n'est plus proposé au modèle.", s?.toolsets)
+    }
+    var query by rememberSaveable(kind) { mutableStateOf("") }
+    val shown = list.orEmpty().filter {
+        query.isBlank() || it.label.contains(query, true) || it.description.contains(query, true) || it.group.contains(query, true)
+    }
+    Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding().imePadding()) {
+        EditorTopBar(title, onBack) {
+            if (s?.capsLoading == true) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.brandInk)
+            else IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Actualiser", tint = colors.textSecondary) }
+        }
+        Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(horizontal = 18.dp))
+        if (list.orEmpty().size > 8) {
+            OutlinedTextField(
+                query, { query = it }, singleLine = true, placeholder = { Text("Rechercher") },
+                leadingIcon = { Icon(Icons.Default.Search, null, tint = colors.textTertiary) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+            )
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 24.dp)) {
+            if (shown.isEmpty()) item {
+                Text(
+                    if (list == null) "Indisponible sur ce serveur." else "Rien à afficher.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(vertical = 16.dp),
+                )
+            }
+            var lastGroup: String? = null
+            shown.forEach { c ->
+                if (kind == "skills" && c.group != lastGroup) {
+                    lastGroup = c.group
+                    item(key = "g-${c.group}") { SectionLabel(c.group.ifBlank { "Autres" }) }
+                }
+                item(key = "${c.kind}/${c.name}") {
+                    val busy = s?.toggling?.contains("${c.kind.name}/${c.name}") == true
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(enabled = !busy) { onToggle(c, !c.enabled) }
+                            .padding(horizontal = 4.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(c.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val sub = listOf(c.description, c.detail).filter { it.isNotBlank() }.joinToString(" · ")
+                            if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = c.enabled, onCheckedChange = { onToggle(c, it) }, enabled = !busy,
+                            colors = SwitchDefaults.colors(checkedTrackColor = colors.brand, checkedThumbColor = androidx.compose.ui.graphics.Color.White),
+                        )
                     }
                 }
             }

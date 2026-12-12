@@ -242,4 +242,33 @@ class ScreenshotTest {
         }
         save("agent-settings")
     }
+
+    @Test
+    fun capabilitiesAndLinks() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        fun skill(n: String, d: String, g: String, on: Boolean = true) = com.alcabat.hermesconnector.net.AgentCapability(com.alcabat.hermesconnector.net.AgentCapability.Kind.SKILL, n, n, d, on, group = g)
+        val st = com.alcabat.hermesconnector.ui.ChatViewModel.AgentSettingsState(
+            agents[0].id, loading = false,
+            skills = listOf(
+                skill("pdf", "Lire, découper et remplir des PDF", "documents"),
+                skill("docx", "Documents Word", "documents", false),
+                skill("arxiv", "Chercher des articles scientifiques", "recherche"),
+                skill("web-research", "Recherche web approfondie avec sources", "recherche"),
+                skill("gmail-triage", "Trier la boîte mail et préparer des réponses", "productivité"),
+            ),
+        )
+        val msg = ChatMessage(
+            role = Role.ASSISTANT,
+            content = "**Mon choix : N168.**\n\n**Liens :** [14] *[Michaud N168 – 93,75 €](https://www.exemple.fr/n168.html)* · [10] *[Notice de pose](https://www.exemple.fr/notice.pdf)* · voir aussi https://www.exemple.fr/s20.",
+        )
+        rule.setContent {
+            HermesTheme {
+                Column(Modifier.fillMaxSize().background(Hermes.colors.canvas)) {
+                    Box(Modifier.weight(1f)) { com.alcabat.hermesconnector.ui.CapabilityList("skills", st, onBack = {}, onRefresh = {}, onToggle = { _, _ -> }) }
+                    Column(Modifier.padding(18.dp)) { AssistantMessage(msg, showReasoning = false, live = false, actions = noop) }
+                }
+            }
+        }
+        save("capabilities-links")
+    }
 }

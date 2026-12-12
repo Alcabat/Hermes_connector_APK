@@ -1000,7 +1000,9 @@ internal fun UserMessage(m: ChatMessage, actions: FileActions) {
                 Modifier.widthIn(max = 330.dp).clip(RoundedCornerShape(8.dp)).background(colors.userBubble)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                SelectionContainer { Text(m.content, style = MaterialTheme.typography.bodyMedium) }
+                val linkColor = colors.brandInk
+                val text = remember(m.content, linkColor) { linkify(m.content, linkColor) }
+                SelectionContainer { Text(text, style = MaterialTheme.typography.bodyMedium) }
             }
         }
     }

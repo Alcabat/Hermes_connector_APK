@@ -72,6 +72,22 @@ class FakeHermes(private val canonical: Boolean, private val closeAfterOpen: Boo
                 puts[path.substringAfterLast('/')] = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
                 MockResponse().setBody("""{"ok":true}""")
             }
+            path.startsWith("/api/skills/toggle") || path.startsWith("/api/tools/toolsets/") || path.startsWith("/api/mcp/servers/") -> {
+                if (request.method != "PUT" || request.requestUrl?.queryParameter("profile") != "compta") MockResponse().setResponseCode(400)
+                else {
+                    puts[request.requestUrl!!.encodedPath] = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                    MockResponse().setBody("""{"ok":true}""")
+                }
+            }
+            path.startsWith("/api/skills?") -> MockResponse().setBody(
+                """[{"name":"pdf","description":"Lire des PDF","category":"documents","enabled":true},{"name":"arxiv","description":"Articles","category":"recherche","enabled":false}]"""
+            )
+            path.startsWith("/api/tools/toolsets?") -> MockResponse().setBody(
+                """[{"name":"web","label":"Recherche web","description":"Chercher","enabled":true,"configured":false,"tools":["web_search"]}]"""
+            )
+            path.startsWith("/api/mcp/servers?") -> MockResponse().setBody(
+                """{"servers":[{"name":"gmail","transport":"stdio","enabled":true,"env":{"TOKEN":"secret"},"tools":null}]}"""
+            )
             path.startsWith("/api/analytics/usage") -> if (request.requestUrl?.queryParameter("profile") != "compta") MockResponse().setResponseCode(400)
                 else MockResponse().setBody("""{"totals":{"total_input":40000000,"total_output":10400000,"total_estimated_cost":12.5,"total_sessions":31},"period_days":30}""")
             path.startsWith("/api/model/options") -> MockResponse().setBody(
@@ -275,6 +291,23 @@ class HermesWebClientTest {
         assertEquals("Nouveau", fake.puts["soul"]!!["content"]!!.jsonPrimitive.content)
         assertEquals("Compta", fake.puts["description"]!!["description"]!!.jsonPrimitive.content)
         assertEquals("gpt-6-mini", fake.puts["model"]!!["model"]!!.jsonPrimitive.content)
+        // Compétences (triées par catégorie), outils et applis connectées, puis bascules.
+        val skills = backend.skills()!!
+        assertEquals(listOf("pdf", "arxiv"), skills.map { it.name })
+        assertFalse(skills[1].enabled)
+        val web = backend.toolsets()!!.single()
+        assertEquals("Recherche web", web.label)
+        assertEquals("Clés à configurer sur le serveur", web.detail)
+        val gmail = backend.apps()!!.single()
+        assertEquals("gmail", gmail.name)
+        assertFalse(gmail.toString().contains("secret"))
+        backend.setEnabled(skills[1], true)
+        backend.setEnabled(web, false)
+        backend.setEnabled(gmail, false)
+        assertEquals("arxiv", fake.puts["/api/skills/toggle"]!!["name"]!!.jsonPrimitive.content)
+        assertEquals("false", fake.puts["/api/tools/toolsets/web"]!!["enabled"]!!.jsonPrimitive.content)
+        assertEquals("false", fake.puts["/api/mcp/servers/gmail/enabled"]!!["enabled"]!!.jsonPrimitive.content)
+        assertThrows(HermesWebException::class.java) { runBlocking { backend.setEnabled(gmail.copy(name = "../x"), true) } }
         // Un nom d'agent ne peut pas sortir de /api/profiles/<nom>/.
         assertThrows(HermesWebException::class.java) { runBlocking { backend.soul("../etc") } }
         client.close(logout = true)

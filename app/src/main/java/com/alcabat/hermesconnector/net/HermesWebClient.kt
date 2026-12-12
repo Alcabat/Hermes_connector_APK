@@ -221,6 +221,9 @@ class HermesWebClient(
      */
     suspend fun getJson(path: String, query: Map<String, String> = emptyMap()): JsonObject? = restJson(path, query, null)
 
+    /** GET authentifié dont la réponse peut être une liste JSON (null si 404). */
+    suspend fun getJsonAny(path: String, query: Map<String, String> = emptyMap()): JsonElement? = restAny(path, query, null, null, "GET")
+
     /** PUT JSON authentifié (null si la route n'existe pas : 404). */
     suspend fun putJson(path: String, body: JsonObject, query: Map<String, String> = emptyMap()): JsonObject? =
         restJson(path, query, body, method = "PUT")
@@ -229,26 +232,31 @@ class HermesWebClient(
     suspend fun postJson(path: String, body: JsonObject, query: Map<String, String> = emptyMap(), timeoutMs: Long = 30_000): JsonObject? =
         restJson(path, query, body, timeoutMs)
 
-    private suspend fun restJson(path: String, query: Map<String, String>, post: JsonObject?, timeoutMs: Long? = null, method: String = "POST"): JsonObject? = withContext(Dispatchers.IO) {
+    private suspend fun restJson(path: String, query: Map<String, String>, post: JsonObject?, timeoutMs: Long? = null, method: String = "POST"): JsonObject? =
+        restAny(path, query, post, timeoutMs, if (post == null) "GET" else method)?.let {
+            it as? JsonObject ?: throw HermesWebException("Réponse illisible ($path).")
+        }
+
+    private suspend fun restAny(path: String, query: Map<String, String>, body: JsonObject?, timeoutMs: Long?, method: String): JsonElement? = withContext(Dispatchers.IO) {
         if (!loggedIn) login()
         val u = base.newBuilder().addPathSegments(path.trimStart('/')).apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
         val client = if (timeoutMs != null) http.newBuilder().readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS).build() else http
-        fun call(): Triple<Int, JsonObject?, String?> {
-            val b = Request.Builder().url(u).header("Origin", origin)
-            if (post != null) b.method(method, post.toString().toRequestBody("application/json".toMediaType())) else b.get()
+        fun call(): Triple<Int, JsonElement?, String?> {
+            val b = Request.Builder().url(u).header("Origin", origin).header("Accept", "application/json")
+            if (body != null) b.method(method, body.toString().toRequestBody("application/json".toMediaType())) else b.get()
             return client.newCall(b.build()).execute().use { r ->
-                val o = r.jsonBody()
-                Triple(r.code, if (r.isSuccessful) o else null, (o?.get("detail") as? JsonPrimitive)?.contentOrNull)
+                val e = runCatching { json.parseToJsonElement(r.body?.string().orEmpty()) }.getOrNull()
+                Triple(r.code, if (r.isSuccessful) e else null, ((e as? JsonObject)?.get("detail") as? JsonPrimitive)?.contentOrNull)
             }
         }
         try {
-            var (code, body, detail) = call()
-            if (code == 401) { loggedIn = false; login(); call().also { code = it.first; body = it.second; detail = it.third } }
+            var (code, res, detail) = call()
+            if (code == 401) { loggedIn = false; login(); call().also { code = it.first; res = it.second; detail = it.third } }
             when {
                 code == 404 -> null
                 code == 403 -> throw HermesWebException("Accès refusé par le serveur ($path).", 403)
                 code !in 200..299 -> throw HermesWebException(detail?.take(200) ?: "Erreur serveur sur $path (HTTP $code).", code)
-                else -> body ?: throw HermesWebException("Réponse illisible ($path).")
+                else -> res ?: throw HermesWebException("Réponse illisible ($path).")
             }
         } catch (e: IOException) {
             throw HermesWebException("Erreur réseau — " + NetErrors.describe(e))
