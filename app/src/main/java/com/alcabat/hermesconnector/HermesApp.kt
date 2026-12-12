@@ -34,5 +34,18 @@ class HermesApp : Application() {
         wireGuard = WireGuardManager(this)
         settings = com.alcabat.hermesconnector.data.AppSettingsRepository(this)
         com.alcabat.hermesconnector.util.Notifier.init(this)
+        cleanCache()
     }
+
+    /**
+     * Fichiers temporaires laissés dans le cache (copies partagées avec d'autres applis, vocaux
+     * interrompus) : supprimés après un jour, en tâche de fond, pour que l'appli reste légère.
+     */
+    private fun cleanCache() = Thread {
+        val limit = System.currentTimeMillis() - 24 * 3_600_000L
+        runCatching {
+            java.io.File(cacheDir, "shared").listFiles()?.forEach { if (it.lastModified() < limit) it.delete() }
+            cacheDir.listFiles { f -> f.name.startsWith("voice-") }?.forEach { if (it.lastModified() < limit) it.delete() }
+        }
+    }.apply { priority = Thread.MIN_PRIORITY; isDaemon = true }.start()
 }

@@ -509,11 +509,12 @@ private fun TopBar(
 
 @Composable
 private fun StatusDot(color: Color, size: Dp = 7.dp, pulse: Boolean = false) {
+    // Alpha lue à l'étape de dessin : la pulsation ne recompose pas l'écran à chaque image.
     val a = if (pulse) {
         val t = rememberInfiniteTransition(label = "dot")
-        t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "a").value
-    } else 1f
-    Box(Modifier.size(size).alpha(a).clip(CircleShape).background(color))
+        t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "a")
+    } else null
+    Box(Modifier.size(size).graphicsLayer { alpha = a?.value ?: 1f }.clip(CircleShape).background(color))
 }
 
 // ---------------------------------------------------------------- Barre latérale (colonne « Chats »)
@@ -926,26 +927,28 @@ fun modeLabel(p: Profile): String =
         ConnectionMode.TAILSCALE -> "Tailscale"
     }
 
+private val avatarBrushes = listOf(
+    listOf(Color(0xFF0000F2), Color(0xFF8585FF), Color(0xFFF2F2F2)),
+    listOf(Color(0xFF00B86B), Color(0xFF3FD68A), Color(0xFFE8FFF2)),
+    listOf(Color(0xFFAA1515), Color(0xFFF0949E), Color(0xFFF2F2F2)),
+    listOf(Color(0xFF00A3C4), Color(0xFF6BE3F2), Color(0xFFF2FFFF)),
+    listOf(Color(0xFF6A2BD9), Color(0xFFB794FF), Color(0xFFF7F2FF)),
+    listOf(Color(0xFFD97A00), Color(0xFFFFC46B), Color(0xFFFFF8EC)),
+).map { Brush.linearGradient(it) }
+private val avatarShadow = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color(0x66000000), blurRadius = 4f))
+
 /** Avatar rond en dégradé, déterministe d'après le nom (évoque les illustrations des agents Hermes). */
 @Composable
 fun Avatar(name: String, size: Dp = 32.dp) {
-    val palettes = listOf(
-        listOf(Color(0xFF0000F2), Color(0xFF8585FF), Color(0xFFF2F2F2)),
-        listOf(Color(0xFF00B86B), Color(0xFF3FD68A), Color(0xFFE8FFF2)),
-        listOf(Color(0xFFAA1515), Color(0xFFF0949E), Color(0xFFF2F2F2)),
-        listOf(Color(0xFF00A3C4), Color(0xFF6BE3F2), Color(0xFFF2FFFF)),
-        listOf(Color(0xFF6A2BD9), Color(0xFFB794FF), Color(0xFFF7F2FF)),
-        listOf(Color(0xFFD97A00), Color(0xFFFFC46B), Color(0xFFFFF8EC)),
-    )
-    val pal = palettes[(name.trim().lowercase().hashCode() and 0x7fffffff) % palettes.size]
+    val brush = avatarBrushes[(name.trim().lowercase().hashCode() and 0x7fffffff) % avatarBrushes.size]
     Box(
-        Modifier.size(size).clip(CircleShape).background(Brush.linearGradient(pal)),
+        Modifier.size(size).clip(CircleShape).background(brush),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             name.trim().take(1).uppercase().ifEmpty { "?" }, color = Color.White.copy(alpha = 0.95f),
             fontFamily = Oswald, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.44f).sp,
-            style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color(0x66000000), blurRadius = 4f)),
+            style = avatarShadow,
         )
     }
 }
@@ -1081,10 +1084,10 @@ private fun TypingDots() {
     val t = rememberInfiniteTransition(label = "typing")
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(vertical = 6.dp)) {
         repeat(3) { i ->
-            val a by t.animateFloat(
+            val a = t.animateFloat(
                 0.25f, 1f, infiniteRepeatable(tween(600, delayMillis = i * 150), RepeatMode.Reverse), label = "d$i",
             )
-            Box(Modifier.size(6.dp).alpha(a).clip(CircleShape).background(colors.brandInk))
+            Box(Modifier.size(6.dp).graphicsLayer { alpha = a.value }.clip(CircleShape).background(colors.brandInk))
         }
     }
 }
@@ -1209,12 +1212,18 @@ internal fun WorkingRow(text: String) {
 private fun AttachmentPreview(a: Attachment, actions: FileActions) {
     val colors = Hermes.colors
     if (a.isImage) {
-        val bmp = remember(a.payload) {
-            Files.decodeDataUrl(a.payload)?.second?.let { Files.decodeForDisplay(it, maxSide = 512)?.asImageBitmap() }
+        // Décodé hors du thread d'affichage (et gardé en cache) : pas d'à-coup au défilement.
+        val thumb by androidx.compose.runtime.produceState(Thumbs.peek(a.payload), a.payload) {
+            if (value == Thumbs.Loading) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Thumbs.load(a.payload) }
         }
-        if (bmp != null) {
-            Image(bmp, a.name, contentScale = ContentScale.Crop, modifier = Modifier.size(180.dp).clip(RoundedCornerShape(8.dp)))
-            return
+        when (val t = thumb) {
+            is Thumbs.Ready -> {
+                Image(t.image, a.name, contentScale = ContentScale.Crop, modifier = Modifier.size(180.dp).clip(RoundedCornerShape(8.dp)))
+                return
+            }
+            // Le temps du décodage (quelques ms) : emplacement de même taille, sans clignotement.
+            Thumbs.Loading -> { Box(Modifier.size(180.dp).clip(RoundedCornerShape(8.dp)).background(colors.fill)); return }
+            Thumbs.Failed -> Unit
         }
     }
     Row(
@@ -1387,21 +1396,26 @@ internal fun Composer(
 @Composable
 private fun RecordingBar(cancelArmed: Boolean, level: () -> Float, modifier: Modifier) {
     val colors = Hermes.colors
-    var elapsed by remember { mutableStateOf(0L) }
-    var lvl by remember { mutableStateOf(0f) }
+    // Durée mise à jour à la seconde ; le niveau n'est lu qu'au dessin (pas de recomposition à 12 Hz).
+    var sec by remember { mutableStateOf(0L) }
+    val lvl = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
         val t0 = System.currentTimeMillis()
-        while (true) { elapsed = System.currentTimeMillis() - t0; lvl = (lvl * 0.6f + level() * 0.4f); delay(80) }
+        while (true) { sec = (System.currentTimeMillis() - t0) / 1000; lvl.floatValue = lvl.floatValue * 0.6f + level() * 0.4f; delay(80) }
     }
     val pulse by rememberInfiniteTransition(label = "rec").animateFloat(0.35f, 1f, infiniteRepeatable(tween(600), RepeatMode.Reverse), label = "dot")
     Row(modifier.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(10.dp).graphicsLayer { alpha = pulse }.clip(CircleShape).background(colors.danger))
         Spacer(Modifier.width(10.dp))
-        val sec = elapsed / 1000
         Text("%d:%02d".format(sec / 60, sec % 60), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.width(10.dp))
         Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(colors.fill)) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth(lvl.coerceIn(0.05f, 1f)).background(colors.brandInk))
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    val f = lvl.floatValue.coerceIn(0.05f, 1f)
+                    scaleX = f; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                }.background(colors.brandInk),
+            )
         }
         Spacer(Modifier.weight(1f))
         Text(

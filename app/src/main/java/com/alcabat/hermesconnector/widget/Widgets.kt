@@ -26,7 +26,9 @@ import androidx.glance.currentState
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.datastore.preferences.core.longPreferencesKey
 import kotlinx.coroutines.sync.Mutex
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.NetworkType
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -108,7 +110,8 @@ object WidgetActions {
         WidgetStore.touch()
         val awm = AppWidgetManager.getInstance(ctx)
         val gm = GlanceAppWidgetManager(ctx)
-        kinds().forEach { (receiver, make) ->
+        // La note ne dépend que de ses propres réglages (redessinée par refreshOne à l'enregistrement).
+        kinds().filter { it.first != NoteWidgetReceiver::class.java }.forEach { (receiver, make) ->
             val ids = runCatching { awm.getAppWidgetIds(ComponentName(ctx, receiver)) }.getOrDefault(IntArray(0))
             if (ids.isEmpty()) return@forEach
             val w = make()
@@ -544,7 +547,11 @@ class StatsRefreshWorker(ctx: Context, params: WorkerParameters) : CoroutineWork
     companion object {
         private const val KEY_FORCE = "force"
         fun enqueue(ctx: Context, force: Boolean) {
-            val req = OneTimeWorkRequestBuilder<StatsRefreshWorker>().setInputData(workDataOf(KEY_FORCE to force)).build()
+            // Lecture automatique : seulement avec un réseau (pas de réveil ni d'attente inutile hors
+            // connexion). Le bouton ↻ part tout de suite, pour afficher l'erreur le cas échéant.
+            val req = OneTimeWorkRequestBuilder<StatsRefreshWorker>().setInputData(workDataOf(KEY_FORCE to force))
+                .apply { if (!force) setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()) }
+                .build()
             runCatching {
                 WorkManager.getInstance(ctx).enqueueUniqueWork(
                     "hermes-stats-refresh", if (force) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, req,

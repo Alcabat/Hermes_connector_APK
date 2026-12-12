@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -257,11 +258,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Activité d'un agent / d'une conversation pour la barre latérale. */
     data class Busy(val sessions: Set<String> = emptySet(), val working: Set<String> = emptySet(), val waiting: Set<String> = emptySet())
     private val _bgBusy = MutableStateFlow(Busy())
-    val busy: StateFlow<Busy> = combine(_bgBusy, _streaming, _prompts, _current, activeProfile) { b, s, pr, c, p ->
+    /**
+     * Identifiants de la conversation affichée (et si elle a des messages) : change à l'ouverture
+     * d'une conversation, pas à chaque fragment de réponse — les flux qui en dépendent ne sont
+     * pas recalculés pendant l'écriture.
+     */
+    private val currentIds = _current.map { c -> Triple(c?.id, c?.serverSessionId, c?.messages?.isNotEmpty() == true) }.distinctUntilChanged()
+    val busy: StateFlow<Busy> = combine(_bgBusy, _streaming, _prompts, currentIds, activeProfile) { b, s, pr, c, p ->
         val pid = p?.id
         if (pid == null || (!s && pr.isEmpty())) b
         else Busy(
-            sessions = b.sessions + setOfNotNull(c?.serverSessionId, c?.id),
+            sessions = b.sessions + setOfNotNull(c.second, c.first),
             working = if (s && pr.isEmpty()) b.working + pid else b.working,
             waiting = if (pr.isNotEmpty()) b.waiting + pid else b.waiting,
         )
@@ -585,10 +592,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val pendingDeltas = LinkedHashMap<Turn, Pending>()
     private var flushJob: Job? = null
 
+    /** ~20 rafraîchissements/s pour une réponse courte, moins pour une longue (tout le texte est remis en page). */
+    private fun flushDelay(length: Int) = when {
+        length < 2_000 -> 50L
+        length < 8_000 -> 90L
+        else -> 140L
+    }
+
     private fun queueDelta(turn: Turn, text: String, reasoning: Boolean) {
         val p = pendingDeltas.getOrPut(turn) { Pending() }
         (if (reasoning) p.reasoning else p.content).append(text)
-        if (flushJob?.isActive != true) flushJob = viewModelScope.launch { delay(50); flushDeltas() }
+        if (flushJob?.isActive != true) flushJob = viewModelScope.launch { delay(flushDelay(turn.conv?.messages?.lastOrNull()?.content?.length ?: 0)); flushDeltas() }
     }
 
     /** Applique les fragments en attente (de [only], ou de tous les tours). */
@@ -634,7 +648,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val sid = turn.sessionId
         if (e.type == "sessions.changed") {
             if (turn === fg) {
-                viewModelScope.launch { refreshRemoteList(backend, quiet = true) }
+                scheduleRemoteList(backend)
                 activeProfile.value?.takeIf { it.isWeb && inboxByProfile.value[it.id]?.available == true }?.let { scheduleInbox(it) }
             }
             return
@@ -748,12 +762,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             else if (m != null && (m.content.isNotBlank() || m.error)) Notifier.reply(app, name, m.content, m.error)
             bg.remove(t.sessionId)
             publishBg()
-            activeProfile.value?.takeIf { it.id == t.profileId && it.isWeb }?.let { p -> viewModelScope.launch { delay(800); refreshRemoteList(backendFor(p), quiet = true) } }
+            activeProfile.value?.takeIf { it.id == t.profileId && it.isWeb }?.let { p -> scheduleRemoteList(backendFor(p)) }
             return
         }
         if (t.streaming) t.assistantId?.let { id -> notifyReply(t.conv?.messages?.firstOrNull { it.id == id }) }
         // La conversation vient de bouger : l'historique est relu (nouvelle session, titre, ordre).
-        activeProfile.value?.takeIf { it.isWeb }?.let { p -> viewModelScope.launch { delay(800); refreshRemoteList(backendFor(p), quiet = true) } }
+        activeProfile.value?.takeIf { it.isWeb }?.let { p -> scheduleRemoteList(backendFor(p)) }
         t.streaming = false
         t.activity = null
         t.assistantId?.let { id -> t.updateConv { c -> c?.copy(messages = c.messages.map { if (it.id == id) it.copy(tools = it.tools.settle()) else it }) } }
@@ -792,6 +806,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             reconnecting = false
         }
+    }
+
+    /** Relecture groupée de la liste : une rafale d'événements (fin de tour, titre…) ne fait qu'une requête. */
+    private var listJob: Job? = null
+    private fun scheduleRemoteList(backend: HermesWebBackend, delayMs: Long = 1_000) {
+        listJob?.cancel()
+        listJob = viewModelScope.launch { delay(delayMs); refreshRemoteList(backend, quiet = true) }
     }
 
     private suspend fun refreshRemoteList(backend: HermesWebBackend, quiet: Boolean = false) {
@@ -926,8 +947,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val inboxUnread: StateFlow<Map<String, Int>> = combine(inboxByProfile, activeProfile) { m, _ -> m.mapValues { it.value.unread } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
     /** Élément de l'Inbox affiché dans la conversation courante (bandeau « rapport planifié »). */
-    val currentInboxItem: StateFlow<InboxItem?> = combine(inbox, _current) { s, c ->
-        val ids = setOfNotNull(c?.serverSessionId, c?.id)
+    val currentInboxItem: StateFlow<InboxItem?> = combine(inbox, currentIds) { s, c ->
+        val ids = setOfNotNull(c.second, c.first)
         s.items.firstOrNull { it.sessionId in ids }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -1087,9 +1108,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val soul = runCatching { backend.soul(agent.name) }.getOrNull()
                 val usage = runCatching { backend.usage() }.getOrNull()
                 usage?.let { u ->
-                    com.alcabat.hermesconnector.widget.WidgetStore.update(getApplication()) { snap ->
-                        snap.copy(stats = snap.stats + (com.alcabat.hermesconnector.widget.WidgetStore.statsKey(p.id, u.days) to
-                            com.alcabat.hermesconnector.widget.WStats(u.tokens, u.cost, u.sessions, u.apiCalls, u.days, System.currentTimeMillis())))
+                    withContext(Dispatchers.IO) {
+                        com.alcabat.hermesconnector.widget.WidgetStore.update(getApplication()) { snap ->
+                            snap.copy(stats = snap.stats + (com.alcabat.hermesconnector.widget.WidgetStore.statsKey(p.id, u.days) to
+                                com.alcabat.hermesconnector.widget.WStats(u.tokens, u.cost, u.sessions, u.apiCalls, u.days, System.currentTimeMillis())))
+                        }
                     }
                 }
                 updateSettings(p.id) { it.copy(loading = false, soul = soul, usage = usage) }
@@ -1385,7 +1408,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Publie conversations récentes et état des tours pour les widgets (sans contenu de message). */
-    private fun publishWidgets() {
+    private suspend fun publishWidgets() {
         val ctx = getApplication<Application>()
         val active = _current.value?.let(::convKey)
         val status = widgetStatus()
@@ -1399,19 +1422,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 com.alcabat.hermesconnector.widget.WConv(prof.id, convKey(c), c.id, c.title, c.updatedAt, c.remote, c.serverSessionId)
             }
         }
-        val changed = com.alcabat.hermesconnector.widget.WidgetStore.update(ctx) { snap ->
-            snap.copy(
-                names = profiles.value.associate { it.id to it.name },
-                recents = if (p != null && recents != null && recents.isNotEmpty()) snap.recents + (p.id to recents) else snap.recents,
-                status = widgetDone.associateWith { "done" } + status,
-            )
+        val names = profiles.value.associate { it.id to it.name }
+        val statusAll = widgetDone.associateWith { "done" } + status
+        // Lecture / écriture du fichier hors du thread principal.
+        val changed = withContext(Dispatchers.IO) {
+            com.alcabat.hermesconnector.widget.WidgetStore.update(ctx) { snap ->
+                snap.copy(
+                    names = names,
+                    recents = if (p != null && recents != null && recents.isNotEmpty()) snap.recents + (p.id to recents) else snap.recents,
+                    status = statusAll,
+                )
+            }
         }
         if (changed) viewModelScope.launch { com.alcabat.hermesconnector.widget.WidgetActions.refreshAll(ctx) }
     }
 
     init {
         viewModelScope.launch {
-            combine(busy, _conversations, _current, _prompts, profiles) { _, _, _, _, _ -> }
+            combine(busy, _conversations, currentIds, _prompts, profiles) { _, _, _, _, _ -> }
                 .conflate().collect { delay(800); runCatching { publishWidgets() } }
         }
     }
@@ -1711,9 +1739,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 var sid = liveSessionId
                 if (sid == null) {
                     val stored = _current.value?.serverSessionId
-                    val s = if (stored != null) backend.resume(stored) else backend.create().also {
-                        viewModelScope.launch { refreshRemoteList(backend, quiet = true) }
-                    }
+                    val s = if (stored != null) backend.resume(stored) else backend.create().also { scheduleRemoteList(backend, 0) }
                     sid = s.sessionId
                     liveSessionId = sid
                     liveConn = backend.client.connectionGeneration
@@ -1789,7 +1815,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             var lastUi = 0L
             fun push(force: Boolean = false) {
                 val now = System.currentTimeMillis()
-                if (!force && now - lastUi < 60) return
+                if (!force && now - lastUi < flushDelay(content.length)) return
                 lastUi = now
                 _current.update { c ->
                     c?.copy(messages = c.messages.map {

@@ -14,7 +14,12 @@ object SecretBox {
     private const val ALIAS = "hermes_connector_secrets"
     private const val PREFIX = "enc1:"
 
-    private fun key(): SecretKey {
+    /** Clé gardée en mémoire : chaque accès au Keystore est un appel système coûteux (3 par profil au lancement). */
+    @Volatile private var cached: SecretKey? = null
+
+    private fun key(): SecretKey = cached ?: synchronized(this) { cached ?: loadKey().also { cached = it } }
+
+    private fun loadKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")

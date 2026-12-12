@@ -73,14 +73,16 @@ fun CallPanel(
 ) {
     val colors = Hermes.colors
     val shape = RoundedCornerShape(14.dp)
+    // Durée mise à jour à la seconde ; niveau du micro et pulsation lus au dessin seulement
+    // (pas de recomposition du panneau à chaque image ni à chaque mesure).
     var elapsed by remember { mutableLongStateOf(0L) }
-    var lvl by remember { mutableFloatStateOf(0f) }
+    val lvl = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(state.startedAt) {
-        while (true) { elapsed = System.currentTimeMillis() - state.startedAt; lvl = level(); delay(80) }
+        while (true) { elapsed = (System.currentTimeMillis() - state.startedAt) / 1000 * 1000; lvl.floatValue = level(); delay(80) }
     }
     val listening = state.phase == ChatViewModel.CallPhase.LISTENING && !state.muted
     val speaking = state.phase == ChatViewModel.CallPhase.SPEAKING
-    val pulse by rememberInfiniteTransition(label = "call").animateFloat(
+    val pulse = rememberInfiniteTransition(label = "call").animateFloat(
         0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse",
     )
     Column(
@@ -91,13 +93,15 @@ fun CallPanel(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(contentAlignment = Alignment.Center) {
                 // Halo : niveau du micro pendant l'écoute, pulsation pendant la lecture.
-                val ring = when {
-                    listening -> 1f + lvl * 0.45f
-                    speaking -> 1f + pulse * 0.25f
-                    else -> 1f
-                }
                 Box(
-                    Modifier.size(40.dp).graphicsLayer { scaleX = ring; scaleY = ring }
+                    Modifier.size(40.dp).graphicsLayer {
+                        val ring = when {
+                            listening -> 1f + lvl.floatValue * 0.45f
+                            speaking -> 1f + pulse.value * 0.25f
+                            else -> 1f
+                        }
+                        scaleX = ring; scaleY = ring
+                    }
                         .clip(CircleShape).background(colors.brand.copy(alpha = if (listening || speaking) 0.35f else 0.12f)),
                 )
                 Avatar(agent, 34.dp)
@@ -105,7 +109,7 @@ fun CallPanel(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (listening) Box(Modifier.size(8.dp).graphicsLayer { alpha = pulse }.clip(CircleShape).background(colors.danger))
+                    if (listening) Box(Modifier.size(8.dp).graphicsLayer { alpha = pulse.value }.clip(CircleShape).background(colors.danger))
                     if (listening) Spacer(Modifier.width(6.dp))
                     Text(callPhaseLabel(state), style = MaterialTheme.typography.titleSmall, maxLines = 1)
                 }
