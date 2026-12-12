@@ -46,6 +46,8 @@ data class Profile(
     val wireGuardConfig: String = "",
     /** Raccourcis affichés au début d'une conversation (personnalisables). */
     val suggestions: List<Suggestion> = Suggestion.defaults,
+    /** Appel vocal : nombre de caractères d'une réponse lus à voix haute (0 = sans limite). */
+    val callMaxChars: Int = 3_000,
 ) {
     /** Ce qui change la connexion (une modification des raccourcis ne doit pas la relancer). */
     fun connectionKey() = listOf(id, serverType, baseUrl, username, password, apiKey, hermesProfile, connectionMode, wireGuardConfig).hashCode()

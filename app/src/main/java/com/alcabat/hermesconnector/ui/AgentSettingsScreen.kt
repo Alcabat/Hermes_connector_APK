@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Check
@@ -104,6 +105,7 @@ fun AgentSettingsScreen(vm: ChatViewModel) {
             onSave = { vm.saveAgentSoul(it); editing = null },
         )
         "model" -> ModelPicker(vm, s, onBack = { editing = null })
+        "call" -> CallLengthPicker(p.callMaxChars, onBack = { editing = null }, onPick = { vm.setCallMaxChars(it); editing = null })
         "skills", "apps", "tools" -> CapabilityList(
             kind = editing!!, s = s, onBack = { editing = null },
             onRefresh = { vm.loadAgentSettings() }, onToggle = { c, on -> vm.setCapability(c, on) },
@@ -224,9 +226,13 @@ internal fun AgentOverview(
                     Icons.Default.Dns, "Connexion et raccourcis", "${modeLabel(p)} · ${hostOf(p.baseUrl)}",
                     onClick = onConnection,
                 )
+                SettingRow(
+                    Icons.Default.Call, "Appel vocal", "Lecture des réponses : ${callLengthLabel(p.callMaxChars)}",
+                    onClick = { onEdit("call") },
+                )
             }
             Text(
-                "Les fournisseurs, clés d'API, applis connectées et la mémoire se règlent depuis Hermes Desktop ou le dashboard.",
+                "Les fournisseurs, clés d'API, l'ajout d'applis connectées et la mémoire se règlent depuis Hermes Desktop ou le dashboard.",
                 style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(top = 10.dp, bottom = 24.dp),
             )
         }
@@ -425,6 +431,43 @@ internal fun CapabilityList(
                             colors = SwitchDefaults.colors(checkedTrackColor = colors.brand, checkedThumbColor = androidx.compose.ui.graphics.Color.White),
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+private val callLengths = listOf(1_500, 3_000, 5_000, 10_000, 0)
+
+internal fun callLengthLabel(n: Int): String = when {
+    n <= 0 -> "toute la réponse"
+    else -> "jusqu'à ${String.format(java.util.Locale.FRANCE, "%,d", n).replace('\u202F', ' ').replace('\u00A0', ' ')} caractères"
+}
+
+/** Longueur lue à voix haute pendant un appel ; au-delà, l'appli dit que la suite est à l'écran. */
+@Composable
+private fun CallLengthPicker(current: Int, onBack: () -> Unit, onPick: (Int) -> Unit) {
+    val colors = Hermes.colors
+    Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
+        EditorTopBar("Appel vocal", onBack)
+        Text(
+            "Pendant un appel, la réponse de l'agent est lue jusqu'à cette longueur ; la suite reste affichée dans la conversation. " +
+                "500 mots font environ 3 000 caractères.",
+            style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(horizontal = 18.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+        Column(Modifier.padding(horizontal = 18.dp)) {
+            val options = (callLengths + current).distinct().sortedBy { if (it <= 0) Int.MAX_VALUE else it }
+            options.forEach { n ->
+                val selected = n == current
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) colors.brandSelected else colors.canvas)
+                        .clickable { onPick(n) }.padding(horizontal = 12.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(callLengthLabel(n).replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    if (selected) Icon(Icons.Default.Check, "Actuel", Modifier.size(18.dp), tint = colors.brandInk)
                 }
             }
         }

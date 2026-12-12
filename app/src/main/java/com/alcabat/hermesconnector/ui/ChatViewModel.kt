@@ -385,6 +385,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         profilesRepo.upsert(p.copy(suggestions = list))
     }
 
+    /** Longueur maximale lue pendant un appel (0 = toute la réponse) ; réglage local, sans reconnexion. */
+    fun setCallMaxChars(n: Int) {
+        val p = activeProfile.value ?: return
+        profilesRepo.upsert(p.copy(callMaxChars = n.coerceAtLeast(0)))
+    }
+
     fun deleteProfile(p: Profile) {
         viewModelScope.launch { convRepo.deleteForProfile(p.id) }
         web.remove(p.id)?.let { closeEntry(it, logout = true) }
@@ -1460,7 +1466,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     pos = next
                     var cut = false
                     for (c in parts) {
-                        val say = if (spoken.length + c.length > MAX_SPOKEN) { cut = true; "La suite est affichée à l'écran." } else c
+                        val max = activeProfile.value?.callMaxChars ?: 3_000
+                        val say = if (max > 0 && spoken.length + c.length > max) { cut = true; "La suite est affichée à l'écran." } else c
                         spoken.append(say).append(' ')
                         queue.send(async { runCatching { backend.speak(say) } })
                         if (cut) break
@@ -1797,5 +1804,3 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
 /** Nom du préchauffage des moteurs vocaux du serveur pendant un appel. */
 private const val CALL_LEASE = "android:conversation"
-/** Au-delà, la réponse n'est plus lue : elle reste à l'écran. */
-private const val MAX_SPOKEN = 2_500
