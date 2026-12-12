@@ -5,7 +5,7 @@ plugins {
 }
 
 /** Version affichée de l'appli : reprise dans le nom des APK (HermesConnector-<version>-release.apk). */
-val appVersion = "1.16.0"
+val appVersion = "1.16.1"
 
 base {
     archivesName.set("HermesConnector-$appVersion")
@@ -21,7 +21,7 @@ android {
         applicationId = "com.alcabat.hermesconnector"
         minSdk = 26
         targetSdk = 37
-        versionCode = 35
+        versionCode = 36
         versionName = appVersion
     }
 

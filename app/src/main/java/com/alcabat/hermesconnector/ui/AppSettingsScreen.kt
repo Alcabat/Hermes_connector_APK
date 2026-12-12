@@ -78,9 +78,15 @@ fun AppSettingsScreen(vm: ChatViewModel) {
         CertificatesScreen(onBack = { page = "main" }, onMessage = { vm.showToast(it) })
         return
     }
+    if (page == "changelog") {
+        androidx.activity.compose.BackHandler { page = "main" }
+        ChangelogScreen(version.substringBefore(" ("), onBack = { page = "main" })
+        return
+    }
     val profiles by vm.profiles.collectAsState()
     AppSettingsContent(
         settings, version,
+        onChangelog = { page = "changelog" },
         cleartextAgents = profiles.filter { it.cleartext }.map { it.name },
         certCount = remember(page) { com.alcabat.hermesconnector.net.TrustStore.list().size },
         onCertificates = { page = "certs" },
@@ -103,6 +109,7 @@ internal fun AppSettingsContent(
     s: AppSettings, version: String,
     onBack: () -> Unit, onChange: ((AppSettings) -> AppSettings) -> Unit, onProfiles: () -> Unit, onNotifications: () -> Unit,
     cleartextAgents: List<String> = emptyList(), certCount: Int = 0, onCertificates: () -> Unit = {},
+    onChangelog: () -> Unit = {},
 ) {
     val colors = Hermes.colors
     Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
@@ -189,14 +196,7 @@ internal fun AppSettingsContent(
 
             Label("À propos")
             Group {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RowIcon(Icons.Default.Info)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Hermes Connector", style = MaterialTheme.typography.titleSmall)
-                        Text("Version $version", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                    }
-                }
+                NavRow(Icons.Default.Info, "Hermes Connector", "Version $version · voir les nouveautés", onChangelog)
             }
             Text(
                 "Client Android non officiel pour Hermes Agent. Ces réglages restent sur ce téléphone.",

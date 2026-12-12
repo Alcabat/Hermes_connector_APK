@@ -272,6 +272,13 @@ class ScreenshotTest {
     }
 
     @Test
+    fun changelog() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        rule.setContent { HermesTheme { com.alcabat.hermesconnector.ui.ChangelogScreen("1.16.1", onBack = {}) } }
+        save("changelog")
+    }
+
+    @Test
     fun capabilitiesAndLinks() {
         assumeTrue(System.getenv("SCREENSHOTS") != null)
         fun skill(n: String, d: String, g: String, on: Boolean = true) = com.alcabat.hermesconnector.net.AgentCapability(com.alcabat.hermesconnector.net.AgentCapability.Kind.SKILL, n, n, d, on, group = g)

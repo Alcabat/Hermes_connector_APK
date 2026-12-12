@@ -114,4 +114,12 @@ class NavigationTest {
         assertEquals(Screen.AgentSettings(added.id, Screen.Servers), vm.screen.value)
         c.pause().stop().destroy()
     }
+
+    /** Garde-fou : chaque version publiée a son entrée dans Paramètres › Nouveautés. */
+    @Test fun changelogCoversInstalledVersion() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<HermesApp>()
+        val installed = app.packageManager.getPackageInfo(app.packageName, 0).versionName
+        assertEquals(installed, com.alcabat.hermesconnector.data.Changelog.releases.first().version)
+        assertTrue(com.alcabat.hermesconnector.data.Changelog.releases.all { it.changes.isNotEmpty() })
+    }
 }

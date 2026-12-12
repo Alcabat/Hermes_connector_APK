@@ -115,6 +115,7 @@ fun ServersScreen(vm: ChatViewModel) {
     val profiles by vm.profiles.collectAsState()
     val active by vm.activeProfile.collectAsState()
     val checks by vm.serverChecks.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(Unit) { vm.checkServersOnce() }
     ServersContent(
         profiles, active?.id, checks,
         onBack = { vm.back() },

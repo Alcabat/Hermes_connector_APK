@@ -483,6 +483,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _checks = MutableStateFlow<Map<String, ServerCheck>>(emptyMap())
     val serverChecks = _checks.asStateFlow()
 
+    private val autoChecked = mutableSetOf<String>()
+
+    /**
+     * Première ouverture de « Serveurs et agents » depuis le lancement : une vérification par serveur,
+     * sans demande d'autorisation ni ouverture de tunnel WireGuard (ceux-là restent à « Actualiser »).
+     */
+    fun checkServersOnce() {
+        profiles.value.groupBy { it.serverKey() }.forEach { (key, agents) ->
+            if (!autoChecked.add(key) || _checks.value.containsKey(key)) return@forEach
+            val p = agents.first()
+            if (LocalNetwork.needsPermission(getApplication(), p)) return@forEach
+            if (p.connectionMode == ConnectionMode.WIREGUARD && (vpnState.value as? VpnState.Up)?.profileId !in agents.map { it.id }) return@forEach
+            refreshServer(key)
+        }
+    }
+
     /** Vérifie la connexion et, pour Hermes Web, récupère la liste des agents du serveur. */
     fun refreshServer(key: String) {
         val p = serverAgents(key).firstOrNull() ?: return
