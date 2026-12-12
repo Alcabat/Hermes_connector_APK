@@ -163,8 +163,16 @@ réel, tunnel WireGuard, clarifications réelles, réseau dégradé.
   `HermesConnector-apk`). Un tag `v*` crée une release avec les APK.
 - Autoriser « Installer des applis inconnues » sur le téléphone, puis ouvrir l'APK.
 
-> L'APK release est signé avec la clé de debug pour être installable directement. Pour une
-> diffusion publique, configurez votre propre keystore dans `app/build.gradle.kts`.
+### Signature
+
+Les APK release sont signés avec une clé de signature qui n'est jamais dans le dépôt. Toujours
+signer avec la même clé : Android refuse une mise à jour signée par une autre clé.
+
+- **CI** : secrets du dépôt (*Settings → Secrets and variables → Actions*) `HERMES_KEYSTORE_BASE64`
+  (le `.jks` encodé en base64), `HERMES_KEYSTORE_PASSWORD`, `HERMES_KEY_ALIAS`, `HERMES_KEY_PASSWORD`.
+- **En local** : mêmes noms en variables d'environnement, ou un fichier `keystore.properties`
+  à la racine (ignoré par git) avec `HERMES_KEYSTORE=<chemin du .jks>` et les trois autres.
+- Sans clé, le build release est signé avec la clé de debug de la machine (avertissement dans le log).
 
 ## Compiler localement
 

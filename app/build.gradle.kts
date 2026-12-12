@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -10,6 +12,22 @@ val appVersion = "1.16.1"
 base {
     archivesName.set("HermesConnector-$appVersion")
 }
+
+/**
+ * Clé de signature des APK release, jamais dans le dépôt. Lue dans les variables d'environnement
+ * (CI : secrets GitHub) ou dans keystore.properties (ignoré par git) :
+ * HERMES_KEYSTORE (chemin du .jks), HERMES_KEYSTORE_PASSWORD, HERMES_KEY_ALIAS, HERMES_KEY_PASSWORD.
+ * Sans clé, le release est signé avec la clé de debug de la machine (mises à jour impossibles
+ * entre APK compilés sur des machines différentes).
+ */
+val signing: Map<String, String> = run {
+    val file = rootProject.file("keystore.properties")
+    val props = Properties().apply { if (file.exists()) file.inputStream().use { load(it) } }
+    listOf("HERMES_KEYSTORE", "HERMES_KEYSTORE_PASSWORD", "HERMES_KEY_ALIAS", "HERMES_KEY_PASSWORD")
+        .mapNotNull { k -> (System.getenv(k)?.takeIf { it.isNotBlank() } ?: props.getProperty(k))?.let { k to it } }.toMap()
+}
+val releaseKey = signing.size == 4 && file(signing.getValue("HERMES_KEYSTORE")).exists()
+if (!releaseKey) logger.warn("⚠️ Pas de clé de signature release : APK signé avec la clé de debug.")
 
 android {
     namespace = "com.alcabat.hermesconnector"
@@ -26,16 +44,19 @@ android {
     }
 
     signingConfigs {
-        // Signature de debug utilisée aussi pour le build release afin que l'APK soit
-        // directement installable. Remplacez par votre propre keystore pour une diffusion.
-        getByName("debug")
+        if (releaseKey) create("release") {
+            storeFile = file(signing.getValue("HERMES_KEYSTORE"))
+            storePassword = signing.getValue("HERMES_KEYSTORE_PASSWORD")
+            keyAlias = signing.getValue("HERMES_KEY_ALIAS")
+            keyPassword = signing.getValue("HERMES_KEY_PASSWORD")
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKey) "release" else "debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

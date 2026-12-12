@@ -28,6 +28,26 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"
 
+      # Clé de signature release (secrets du dépôt) ; absente → signature de debug.
+      - name: Clé de signature
+        env:
+          KEYSTORE_B64: ${{ secrets.HERMES_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.HERMES_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HERMES_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.HERMES_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "HERMES_KEYSTORE=$RUNNER_TEMP/release.jks"
+              echo "HERMES_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "HERMES_KEY_ALIAS=$KEY_ALIAS"
+              echo "HERMES_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::Secrets de signature absents : APK signé avec une clé de debug."
+          fi
+
       - name: Tests unitaires
         run: ./gradlew testDebugUnitTest
 
