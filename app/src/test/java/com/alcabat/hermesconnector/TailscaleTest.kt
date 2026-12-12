@@ -33,7 +33,7 @@ class TailscaleTest {
     fun timeoutOnTailnetGivesTailscaleHint() {
         val e = SocketTimeoutException("failed to connect to /100.101.102.103 (port 9119) from /100.80.1.2 (port 4000) after 15000ms")
         assertTrue(NetErrors.describe(e).contains("Tailscale"))
-        val lan = SocketTimeoutException("failed to connect to /192.168.1.50 (port 9119) from /192.168.1.30 (port 4000) after 15000ms")
+        val lan = SocketTimeoutException("failed to connect to /192.168.1.50 (port 9119) from /192.168.1.60 (port 4000) after 15000ms")
         assertFalse(NetErrors.describe(lan).contains("Tailscale"))
     }
 }

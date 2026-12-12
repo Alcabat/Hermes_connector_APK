@@ -65,7 +65,10 @@ class WidgetConfigActivity : ComponentActivity() {
         // Fermer sans valider ne pose pas le widget.
         setResult(RESULT_CANCELED, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, wid))
         if (wid == AppWidgetManager.INVALID_APPWIDGET_ID) { finish(); return }
-        val provider = AppWidgetManager.getInstance(this).getAppWidgetInfo(wid)?.provider?.className.orEmpty()
+        // Activité exportée (exigé par Android) : seuls les widgets de cette appli sont configurables.
+        val info = AppWidgetManager.getInstance(this).getAppWidgetInfo(wid)
+        if (info?.provider?.packageName != packageName) { finish(); return }
+        val provider = info.provider.className.orEmpty()
         val kind = when {
             provider.endsWith("NoteWidgetReceiver") -> Kind.NOTE
             provider.endsWith("StatsWidgetReceiver") -> Kind.STATS

@@ -463,7 +463,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun testWeb(p: Profile): ConnectionTest {
-        val c = try { HermesWebClient(p.baseUrl, p.username, p.password) } catch (e: HermesWebException) { return ConnectionTest(false, e.message.orEmpty()) }
+        val c = try { HermesWebClient(p.baseUrl, p.username, p.password, tunneled = p.connectionMode != com.alcabat.hermesconnector.data.ConnectionMode.DIRECT) } catch (e: HermesWebException) { return ConnectionTest(false, e.message.orEmpty()) }
         return try {
             val st = c.status()
             val auth = (st["auth_required"] as? JsonPrimitive)?.contentOrNull ?: "?"
@@ -528,12 +528,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- Serveur web ----------
-    private fun fingerprint(p: Profile) = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString(), p.hermesProfile.trim()).joinToString("|")
+    private fun fingerprint(p: Profile) = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString(), p.hermesProfile.trim(), p.connectionMode.name).joinToString("|")
 
     private fun backendFor(p: Profile): HermesWebBackend {
         val fp = fingerprint(p)
         web[p.id]?.let { if (it.fingerprint == fp) return it.backend else closeEntry(it, logout = true) }
-        val backend = HermesWebBackend(HermesWebClient(p.baseUrl, p.username, p.password), p.hermesProfile)
+        val backend = HermesWebBackend(HermesWebClient(p.baseUrl, p.username, p.password, tunneled = p.connectionMode != com.alcabat.hermesconnector.data.ConnectionMode.DIRECT), p.hermesProfile)
         val jobs = listOf(
             viewModelScope.launch { backend.client.events.collect { routeWebEvent(p.id, backend, it) } },
             viewModelScope.launch { backend.client.serverRequests.collect { onServerRequest(p.id, backend, it) } },
@@ -1039,7 +1039,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (wireGuard.permissionIntent() != null) { _needVpnPermission.value = true; _agentImport.value = AgentImport(error = "Autorisez le VPN puis réessayez."); return@launch }
                 if (!wireGuard.connect(p)) { _agentImport.value = AgentImport(error = "Tunnel WireGuard indisponible."); return@launch }
             }
-            val c = try { HermesWebClient(p.baseUrl, p.username, p.password) } catch (e: HermesWebException) {
+            val c = try { HermesWebClient(p.baseUrl, p.username, p.password, tunneled = p.connectionMode != com.alcabat.hermesconnector.data.ConnectionMode.DIRECT) } catch (e: HermesWebException) {
                 _agentImport.value = AgentImport(error = e.message); return@launch
             }
             try {

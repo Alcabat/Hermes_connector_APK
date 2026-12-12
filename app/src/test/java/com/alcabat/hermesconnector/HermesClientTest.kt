@@ -142,7 +142,7 @@ class NetErrorsTest {
         assertTrue(d, d.startsWith("Connexion refusée (192.168.1.50:9119)"))
     }
     @Test fun timeout() {
-        val e = java.net.SocketTimeoutException("failed to connect to /192.168.1.50 (port 9119) from /192.168.1.30 (port 57130) after 15000ms")
+        val e = java.net.SocketTimeoutException("failed to connect to /192.168.1.50 (port 9119) from /192.168.1.60 (port 57130) after 15000ms")
         val d = com.alcabat.hermesconnector.net.NetErrors.describe(e)
         assertTrue(d, d.startsWith("Délai dépassé (192.168.1.50:9119)"))
     }

@@ -44,6 +44,21 @@ object Files {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "fichier"
     }
 
+    /** Image source avant réduction (une photo dépasse rarement 30 Mo). */
+    private const val MAX_IMAGE_INPUT_BYTES = 40 * 1024 * 1024
+
+    /** Lit au plus [cap] + 1 octets (le dépassement est ainsi détecté sans tout charger). */
+    private fun readCapped(input: java.io.InputStream, cap: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        while (out.size() <= cap) {
+            val n = input.read(buf, 0, minOf(buf.size, cap + 1 - out.size()))
+            if (n < 0) break
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     /** Taille max d'un fichier téléversé vers le serveur web Hermes. */
     const val MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 
@@ -57,8 +72,11 @@ object Files {
         val mime = context.contentResolver.getType(uri)
             ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
             ?: "application/octet-stream"
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        // Lecture plafonnée : un fichier énorme (ou un flux sans fin) ne peut pas saturer la mémoire.
+        val cap = if (mime.startsWith("image/")) MAX_IMAGE_INPUT_BYTES else MAX_UPLOAD_BYTES
+        val bytes = context.contentResolver.openInputStream(uri)?.use { readCapped(it, cap) }
             ?: throw AttachmentException("Impossible de lire $name")
+        if (bytes.size > cap) throw AttachmentException("« $name » est trop volumineux (max ${cap / 1024 / 1024} Mo).")
 
         if (mime.startsWith("image/")) {
             val (outMime, data) = encodeImage(bytes, mime)

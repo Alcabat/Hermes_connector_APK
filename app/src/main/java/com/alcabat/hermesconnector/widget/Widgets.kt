@@ -94,6 +94,27 @@ object WidgetActions {
     const val CALL = "call"
     const val NEW = "new"
     const val OPEN = "open"
+    private const val EXTRA_TOKEN = "widget_token"
+    @Volatile private var token: String? = null
+
+    /**
+     * Jeton secret propre à l'installation, joint aux boutons des widgets : MainActivity étant
+     * exportée, une autre appli pourrait sinon imiter un bouton (changer d'agent, lancer un appel
+     * qui ouvre le micro). Les extras d'un PendingIntent ne sont lisibles par aucune autre appli.
+     */
+    private fun token(ctx: Context): String = token ?: synchronized(this) {
+        token ?: ctx.getSharedPreferences("widget_secret", Context.MODE_PRIVATE).let { prefs ->
+            prefs.getString("token", null) ?: java.security.SecureRandom().let { r ->
+                ByteArray(32).also(r::nextBytes).joinToString("") { "%02x".format(it) }
+            }.also { prefs.edit().putString("token", it).apply() }
+        }.also { token = it }
+    }
+
+    /** Vrai si l'intent vient bien d'un widget de l'appli (comparaison à temps constant). */
+    fun verify(ctx: Context, intent: Intent): Boolean {
+        val got = intent.getStringExtra(EXTRA_TOKEN) ?: return false
+        return java.security.MessageDigest.isEqual(got.toByteArray(), token(ctx).toByteArray())
+    }
 
     fun intent(ctx: Context, kind: String, profileId: String?, key: String? = null): Intent =
         Intent(ctx, MainActivity::class.java)
@@ -101,6 +122,7 @@ object WidgetActions {
             .setData(Uri.parse("hermesconnector://widget/$kind/${profileId.orEmpty()}/${key.orEmpty()}"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EXTRA_KIND, kind).putExtra(EXTRA_PROFILE, profileId).putExtra(EXTRA_KEY, key)
+            .putExtra(EXTRA_TOKEN, token(ctx))
 
     /**
      * Redessine tous les widgets. Chaque widget est retrouvé par son récepteur (manifeste) et non par
@@ -389,9 +411,9 @@ class StatsWidget : GlanceAppWidget() {
         private val clients = mutableMapOf<String, Pair<String, HermesWebClient>>()
 
         private fun clientFor(p: Profile): HermesWebClient {
-            val fp = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString()).joinToString("|")
+            val fp = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString(), p.connectionMode.name).joinToString("|")
             clients[p.id]?.let { (f, c) -> if (f == fp) return c else c.close(logout = true) }
-            return HermesWebClient(p.baseUrl, p.username, p.password).also { clients[p.id] = fp to it }
+            return HermesWebClient(p.baseUrl, p.username, p.password, tunneled = p.connectionMode != com.alcabat.hermesconnector.data.ConnectionMode.DIRECT).also { clients[p.id] = fp to it }
         }
 
         /** Vrai pendant une lecture (affiche « Mise à jour… »). */

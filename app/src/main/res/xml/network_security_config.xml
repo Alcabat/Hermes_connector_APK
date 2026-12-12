@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Hermes Agent est généralement servi en HTTP simple sur le LAN ou à travers le tunnel
-     WireGuard (déjà chiffré). Le trafic en clair est donc autorisé. -->
+<!-- Hermes Agent est souvent servi en HTTP simple sur le LAN ou à travers un tunnel (WireGuard,
+     Tailscale) déjà chiffré : le HTTP est autorisé ici, mais l'appli refuse elle-même le HTTP en
+     clair vers une adresse Internet (net/TransportGuard).
+     Seules les autorités de certification du système sont reconnues : un certificat « utilisateur »
+     installé sur le téléphone (proxy d'interception, profil malveillant) ne permet pas de lire
+     le trafic HTTPS de l'appli. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
-            <certificates src="user" />
         </trust-anchors>
     </base-config>
 </network-security-config>

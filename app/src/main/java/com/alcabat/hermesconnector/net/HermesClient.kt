@@ -20,6 +20,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -53,12 +54,18 @@ class HermesClient {
         .retryOnConnectionFailure(true)
         .build()
 
+    /** Client du profil : même origine uniquement, pas de HTTP en clair vers Internet hors tunnel. */
+    private fun httpFor(p: Profile): OkHttpClient = http.newBuilder()
+        .addNetworkInterceptor(TransportGuard(runCatching { p.apiRoot().toHttpUrlOrNull() }.getOrNull(), p.connectionMode != com.alcabat.hermesconnector.data.ConnectionMode.DIRECT))
+        .build()
+
     private fun Request.Builder.auth(profile: Profile): Request.Builder = apply {
         if (profile.apiKey.isNotBlank()) header("Authorization", "Bearer ${profile.apiKey.trim()}")
     }
 
     suspend fun testConnection(profile: Profile): ConnectionTest = withContext(Dispatchers.IO) {
         val root = profile.apiRoot()
+        val http = httpFor(profile)
         val sb = StringBuilder()
         try {
             http.newCall(Request.Builder().url("$root/health").get().build()).execute().use { r ->
@@ -139,7 +146,7 @@ class HermesClient {
             .post(body.toRequestBody("application/json".toMediaType()))
         if (profile.serverSession && sessionId != null) builder.header("X-Hermes-Session-Id", sessionId)
 
-        val call: Call = http.newCall(builder.build())
+        val call: Call = httpFor(profile).newCall(builder.build())
         try {
             call.execute().use { resp ->
                 resp.header("X-Hermes-Session-Id")?.takeIf { it.isNotBlank() }?.let { trySend(StreamEvent.Session(it)) }

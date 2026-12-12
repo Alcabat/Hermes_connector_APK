@@ -96,6 +96,8 @@ class HermesWebClient(
     baseUrl: String,
     private val username: String,
     private val password: String,
+    /** Profil passant par WireGuard / Tailscale (trafic déjà chiffré par le tunnel). */
+    tunneled: Boolean = false,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -104,7 +106,8 @@ class HermesWebClient(
     val origin: String = base.scheme + "://" + base.host + (if (base.port != HttpUrl.defaultPort(base.scheme)) ":${base.port}" else "")
     private val cookieJar = MemoryCookieJar()
     // Pool de connexions et threads partagés entre agents ; cookies (session) propres à chaque connexion.
-    private val http = sharedHttp.newBuilder().cookieJar(cookieJar).build()
+    private val http = sharedHttp.newBuilder().cookieJar(cookieJar)
+        .addNetworkInterceptor(TransportGuard(base, tunneled)).build()
 
     private val _state = MutableStateFlow<WebState>(WebState.Disconnected)
     val state: StateFlow<WebState> = _state.asStateFlow()
@@ -286,7 +289,10 @@ class HermesWebClient(
                 return FileFetch.Fatal(HermesWebException("Fichier trop volumineux (${body.contentLength() / 1024 / 1024} Mo)."))
             }
             val type = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty()
-            val bytes = body.bytes()
+            // Taille non annoncée (envoi par morceaux) : lecture plafonnée, jamais au-delà de la limite.
+            val src = body.source()
+            if (src.request(maxBytes + 1)) return FileFetch.Fatal(HermesWebException("Fichier trop volumineux (plus de ${maxBytes / 1024 / 1024} Mo)."))
+            val bytes = src.buffer.readByteArray()
             val looksJson = type == "application/json" && !path.endsWith(".json", ignoreCase = true)
             if (route == "api/files/read" || looksJson) {
                 val o = runCatching { json.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject }.getOrNull()

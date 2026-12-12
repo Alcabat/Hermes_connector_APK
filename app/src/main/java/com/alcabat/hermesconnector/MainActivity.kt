@@ -136,12 +136,14 @@ class MainActivity : ComponentActivity() {
     /** Bouton d'un widget : appel, nouvelle conversation ou ouverture d'une conversation. */
     private fun handleWidget(intent: Intent?) {
         val kind = intent?.getStringExtra(com.alcabat.hermesconnector.widget.WidgetActions.EXTRA_KIND) ?: return
+        intent.removeExtra(com.alcabat.hermesconnector.widget.WidgetActions.EXTRA_KIND)
+        // Une autre appli peut viser MainActivity avec ces extras : seuls nos widgets ont le jeton.
+        if (!com.alcabat.hermesconnector.widget.WidgetActions.verify(this, intent)) return
         vm.openFromWidget(
             kind,
             intent.getStringExtra(com.alcabat.hermesconnector.widget.WidgetActions.EXTRA_PROFILE),
             intent.getStringExtra(com.alcabat.hermesconnector.widget.WidgetActions.EXTRA_KEY),
         )
-        intent.removeExtra(com.alcabat.hermesconnector.widget.WidgetActions.EXTRA_KIND)
     }
 
     /** Fichiers partagés depuis une autre application → ajoutés en pièces jointes. */
@@ -157,6 +159,10 @@ class MainActivity : ComponentActivity() {
                 else @Suppress("DEPRECATION") intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
             else -> emptyList()
         }
-        if (uris.isNotEmpty()) vm.addAttachments(uris)
+        // Seuls les contenus fournis par une autre appli sont acceptés : un « partage » de
+        // file:///data/… ou de notre propre FileProvider ferait lire à l'appli ses fichiers privés.
+        val safe = uris.filter { it.scheme == "content" && it.authority != "$packageName.files" }
+        if (safe.size < uris.size) vm.showToast("Fichier refusé : source non autorisée")
+        if (safe.isNotEmpty()) vm.addAttachments(safe)
     }
 }
