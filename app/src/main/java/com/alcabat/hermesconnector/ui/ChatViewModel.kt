@@ -183,6 +183,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private data class WebEntry(val fingerprint: String, val backend: HermesWebBackend, val jobs: List<Job>)
     private val web = mutableMapOf<String, WebEntry>()
     private var liveSessionId: String? = null
+    /** Connexion WebSocket sur laquelle [liveSessionId] a été ouverte. */
+    private var liveConn: Long = -1
     private var executionGeneration: Long? = null
     private var webAssistantId: String? = null
     private var reconnecting = false
@@ -226,6 +228,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         override var prompts: List<InteractivePrompt>,
         override var assistantId: String?,
         override var generation: Long?,
+        val conn: Long = -1,
     ) : Turn {
         val storedId get() = conv?.serverSessionId
     }
@@ -286,7 +289,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val p = activeProfile.value ?: return
         val sid = liveSessionId ?: return
         if (!p.isWeb || (!_streaming.value && _prompts.value.isEmpty())) return
-        bg[sid] = BgTurn(p.id, sid, _current.value, _streaming.value, _activity.value, _prompts.value, webAssistantId, executionGeneration)
+        bg[sid] = BgTurn(p.id, sid, _current.value, _streaming.value, _activity.value, _prompts.value, webAssistantId, executionGeneration, liveConn)
         publishBg()
     }
 
@@ -296,7 +299,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (p.id != t.profileId) return false
         flushDeltas(t)
         bg.remove(t.sessionId); publishBg()
-        if (web[p.id]?.backend?.client?.state?.value !is WebState.Connected) return false
+        val client = web[p.id]?.backend?.client
+        if (client?.state?.value !is WebState.Connected || client.connectionGeneration != t.conn) return false
+        liveConn = t.conn
         liveSessionId = t.sessionId; executionGeneration = t.generation; webAssistantId = t.assistantId
         _current.value = t.conv; _prompts.value = t.prompts; _activity.value = t.activity; _streaming.value = t.streaming
         return true
@@ -737,8 +742,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             while (attempt < 5 && liveSessionId != null) {
                 delay(1000L shl attempt)
                 try {
-                    val s = backend.resume(liveSessionId!!)
+                    // Sur la nouvelle connexion, l'id live de l'ancienne n'est plus valable : on rouvre par l'id stocké.
+                    val s = backend.resume(_current.value?.serverSessionId ?: liveSessionId!!)
                     liveSessionId = s.sessionId
+                    liveConn = backend.client.connectionGeneration
                     executionGeneration = s.executionGeneration
                     _current.update { it?.copy(messages = s.messages) }
                     webAssistantId = null
@@ -837,13 +844,39 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             connectJob?.join()
-            if (backend.client.state.value is WebState.Connected) scheduleInbox(p, delayMs = 0)
+            if (backend.client.state.value is WebState.Connected) {
+                scheduleInbox(p, delayMs = 0)
+                resyncCurrent(p, backend)
+            }
         }
         refreshRemoteList(backend, quiet = true)
         // La liste a pu échouer pendant que le réseau montait : on la relit une fois connecté.
         if (_conversations.value.isEmpty()) {
             connectJob?.join()
             if (backend.client.state.value is WebState.Connected) refreshRemoteList(backend, quiet)
+        }
+    }
+
+    /**
+     * Après une reconnexion (retour de veille, notification) : la conversation affichée est rouverte
+     * sur la nouvelle connexion et son contenu relu, pour y retrouver ce que l'agent a fait entre-temps.
+     */
+    private suspend fun resyncCurrent(p: Profile, backend: HermesWebBackend) {
+        val stored = _current.value?.serverSessionId ?: return
+        if (activeProfile.value?.id != p.id || liveSessionId == null || liveConn == backend.client.connectionGeneration) return
+        if (_streaming.value || draftToSend != null) return
+        try {
+            val s = backend.resume(stored)
+            if (_current.value?.serverSessionId != stored || activeProfile.value?.id != p.id) return
+            liveSessionId = s.sessionId
+            liveConn = backend.client.connectionGeneration
+            executionGeneration = s.executionGeneration
+            webAssistantId = null
+            _current.update { it?.copy(messages = s.messages, serverSessionId = s.storedId) }
+            _prompts.value = s.prompts
+            if (s.running) { _streaming.value = true; _activity.value = "Hermes travaille…"; ensureAssistant() }
+        } catch (_: HermesWebException) {
+            // Rouverte à l'envoi suivant si besoin.
         }
     }
 
@@ -1021,8 +1054,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _activity.value = "Chargement de la conversation…"
         streamJob = viewModelScope.launch {
             try {
-                val s = backendFor(p).resume(c.serverSessionId ?: c.id)
+                val backend = backendFor(p)
+                val s = backend.resume(c.serverSessionId ?: c.id)
                 liveSessionId = s.sessionId
+                liveConn = backend.client.connectionGeneration
                 executionGeneration = s.executionGeneration
                 _current.value = c.copy(messages = s.messages, serverSessionId = s.storedId)
                 _prompts.value = s.prompts
@@ -1242,6 +1277,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         streamJob = viewModelScope.launch {
             var submitted = false
             try {
+                backend.client.ensureConnected()
+                // Connexion remplacée depuis l'ouverture (veille, réseau, retour par une notification) :
+                // la session doit être rouverte sur la connexion actuelle avant d'y écrire.
+                if (liveSessionId != null && liveConn != backend.client.connectionGeneration) liveSessionId = null
                 var sid = liveSessionId
                 if (sid == null) {
                     val stored = _current.value?.serverSessionId
@@ -1250,6 +1289,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     sid = s.sessionId
                     liveSessionId = sid
+                    liveConn = backend.client.connectionGeneration
                     executionGeneration = s.executionGeneration
                     _current.update { it?.copy(serverSessionId = s.storedId) }
                 }
@@ -1262,7 +1302,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     .joinToString("") { "\n\n[Fichier joint : ${it.name}]\n```\n${it.payload}\n```" }
                 _activity.value = "Hermes réfléchit…"
                 submitted = true
-                backend.submit(sid, text + inlineText, submissionId, staged)
+                try {
+                    backend.submit(sid, text + inlineText, submissionId, staged)
+                } catch (e: HermesWebException) {
+                    // Refus explicite (le message n'a pas été admis) d'une session plus rattachée à cette
+                    // connexion : on la rouvre et on renvoie une fois, avec le même identifiant de soumission.
+                    val stored = _current.value?.serverSessionId
+                    if (!staleSession(e) || stored == null || staged.isNotEmpty()) throw e
+                    val s = backend.resume(stored)
+                    sid = s.sessionId
+                    liveSessionId = sid
+                    liveConn = backend.client.connectionGeneration
+                    executionGeneration = s.executionGeneration
+                    backend.submit(sid, text + inlineText, submissionId, staged)
+                }
                 ensureAssistant()
                 refreshRemoteList(backend)
             } catch (e: HermesWebException) {
@@ -1272,6 +1325,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 _current.update { c -> c?.copy(messages = c.messages + ChatMessage(role = Role.ASSISTANT, content = "⚠️ $msg", error = true)) }
                 if (submitted && e.code == null && liveSessionId != null) reconnectAndReconcile(backend) else finishWebTurn()
             }
+        }
+    }
+
+    /** Refus du serveur indiquant une session live inconnue ou non rattachée à cette connexion. */
+    private fun staleSession(e: HermesWebException): Boolean {
+        if (e.code == null) return false // sans réponse du serveur : envoi ambigu, jamais renvoyé
+        return listOfNotNull(e.reason, e.message).map { it.trim().lowercase() }.any { r ->
+            r == "permission_denied" || r == "not_found" || r.contains("session not found") || r.contains("unknown session")
         }
     }
 

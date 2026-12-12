@@ -270,6 +270,19 @@ class HermesWebClientTest {
         client.close(logout = true)
     }
 
+    @Test fun reconnectChangesConnectionGeneration() = runBlocking {
+        start(canonical = true)
+        val client = HermesWebClient(server.url("/").toString(), "u", "p")
+        client.ensureConnected()
+        val first = client.connectionGeneration
+        // Le serveur ferme la connexion (veille du téléphone, coupure réseau…).
+        fake.ws!!.close(1001, "bye")
+        withTimeout(5000) { client.state.first { it !is com.alcabat.hermesconnector.net.WebState.Connected } }
+        client.ensureConnected()
+        assertTrue("nouvelle connexion → sessions live à rouvrir", client.connectionGeneration != first)
+        client.close(logout = true)
+    }
+
     @Test fun legacyFlow() = runFlow(canonical = false)
     @Test fun canonicalFlow() = runFlow(canonical = true)
 

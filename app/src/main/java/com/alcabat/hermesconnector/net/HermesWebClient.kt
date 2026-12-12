@@ -118,6 +118,11 @@ class HermesWebClient(
     private val connectMutex = Mutex()
     private var socket: WebSocket? = null
     private var generation = 0L
+    /**
+     * Numéro de la connexion WebSocket courante. Une session ouverte (resume/create) appartient à la
+     * connexion qui l'a ouverte : après une reconnexion, il faut la rouvrir avant d'y écrire.
+     */
+    val connectionGeneration: Long get() = generation
     private val nextId = AtomicLong(0)
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JsonElement>>()
     private val answered = ConcurrentHashMap.newKeySet<String>()
