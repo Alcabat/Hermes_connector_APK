@@ -23,8 +23,6 @@ import com.alcabat.hermesconnector.ui.ChatViewModel
 import com.alcabat.hermesconnector.ui.FileActions
 import com.alcabat.hermesconnector.ui.HermesTheme
 import com.alcabat.hermesconnector.ui.AgentSettingsScreen
-import com.alcabat.hermesconnector.ui.ProfileEditScreen
-import com.alcabat.hermesconnector.ui.ProfilesScreen
 import com.alcabat.hermesconnector.ui.Screen
 import com.alcabat.hermesconnector.util.Files
 import com.alcabat.hermesconnector.util.Notifier
@@ -113,9 +111,9 @@ class MainActivity : ComponentActivity() {
                 BackHandler(enabled = screen != Screen.Chat) { vm.back() }
                 when (val s = screen) {
                     Screen.Chat -> ChatScreen(vm, actions)
-                    Screen.Profiles -> ProfilesScreen(vm)
-                    is Screen.EditProfile -> ProfileEditScreen(vm, s.profile, s.isNew)
-                    Screen.AgentSettings -> AgentSettingsScreen(vm)
+                    Screen.Servers -> com.alcabat.hermesconnector.ui.ServersScreen(vm)
+                    is Screen.EditServer -> com.alcabat.hermesconnector.ui.ServerEditScreen(vm, s.base, s.isNew, s.from)
+                    is Screen.AgentSettings -> AgentSettingsScreen(vm, s.profileId)
                     Screen.AppSettings -> com.alcabat.hermesconnector.ui.AppSettingsScreen(vm)
                 }
             }

@@ -246,6 +246,32 @@ class ScreenshotTest {
     }
 
     @Test
+    fun serversPage() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        val shared = agents.take(3).map { it.copy(username = "moi", hermesProfile = if (it.name == "Hermes") "" else it.name) }
+        val list = shared + agents[4] + Profile(name = "Labo", serverType = com.alcabat.hermesconnector.data.ServerType.OPENAI, baseUrl = "http://192.168.1.60:8642")
+        val checks = mapOf(
+            shared[0].serverKey() to com.alcabat.hermesconnector.ui.ChatViewModel.ServerCheck(
+                loading = false, ok = true, message = "Connecté · 4 agents sur le serveur",
+                newAgents = listOf(com.alcabat.hermesconnector.net.RemoteAgent("bob", "Bob", "Assistant de Bob", false, "", "", null)),
+            ),
+            agents[4].serverKey() to com.alcabat.hermesconnector.ui.ChatViewModel.ServerCheck(loading = false, ok = false, message = "Tailscale n'est pas connecté."),
+        )
+        rule.setContent {
+            HermesTheme {
+                com.alcabat.hermesconnector.ui.ServersContent(
+                    list, shared[1].id, checks, onBack = {}, onAddServer = {}, onRefresh = {}, onConnection = {},
+                    onAgent = {}, onAddRemote = { _, _ -> }, onAddOpenAi = {},
+                )
+            }
+        }
+        save("servers")
+        rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top, durationMillis = 300) }
+        rule.waitForIdle()
+        save("servers-bottom")
+    }
+
+    @Test
     fun capabilitiesAndLinks() {
         assumeTrue(System.getenv("SCREENSHOTS") != null)
         fun skill(n: String, d: String, g: String, on: Boolean = true) = com.alcabat.hermesconnector.net.AgentCapability(com.alcabat.hermesconnector.net.AgentCapability.Kind.SKILL, n, n, d, on, group = g)

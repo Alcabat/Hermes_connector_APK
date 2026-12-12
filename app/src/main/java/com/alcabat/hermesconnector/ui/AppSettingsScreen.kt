@@ -27,7 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Contrast
-import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Notifications
@@ -86,7 +86,7 @@ fun AppSettingsScreen(vm: ChatViewModel) {
         onCertificates = { page = "certs" },
         onBack = { vm.back() },
         onChange = { f -> vm.updateSettings(f) },
-        onProfiles = { vm.navigate(Screen.Profiles) },
+        onProfiles = { vm.navigate(Screen.Servers) },
         onNotifications = {
             runCatching {
                 ctx.startActivity(
@@ -116,7 +116,7 @@ internal fun AppSettingsContent(
         ) {
             Label("Agents")
             Group {
-                NavRow(Icons.Default.Group, "Profils et agents", "Serveurs, identifiants, VPN, ajout d'agents", onProfiles)
+                NavRow(Icons.Default.Dns, "Serveurs et agents", "Connexions, tunnels, ajout de serveurs et d'agents", onProfiles)
             }
 
             Label("Apparence")

@@ -54,6 +54,9 @@ data class Profile(
     /** HTTP en clair hors tunnel : identifiants et messages lisibles sur le réseau. */
     val cleartext: Boolean get() = connectionMode == ConnectionMode.DIRECT && baseUrl.trim().startsWith("http://", ignoreCase = true)
 
+    /** Identifie le serveur (adresse, identifiant, tunnel) partagé par plusieurs agents. */
+    fun serverKey() = listOf(serverType.name, baseUrl.trim().trimEnd('/').lowercase(), username.trim(), connectionMode.name).joinToString("|")
+
     /** Ce qui change la connexion (une modification des raccourcis ne doit pas la relancer). */
     fun connectionKey() = listOf(id, serverType, baseUrl, username, password, apiKey, hermesProfile, connectionMode, wireGuardConfig).hashCode()
 

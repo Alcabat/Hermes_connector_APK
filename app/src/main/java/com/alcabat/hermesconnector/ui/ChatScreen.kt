@@ -294,10 +294,12 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                     onDelete = { vm.deleteConversation(it) },
                     onSelectProfile = { vm.selectProfile(it) },
                     onAddAgent = { t ->
-                        vm.navigate(Screen.EditProfile(Profile(name = "", serverType = t.serverType, baseUrl = t.baseUrl, connectionMode = t.connectionMode, wireGuardConfig = t.wireGuardConfig), true))
+                        // Hermes Web : la page du serveur cherche ses nouveaux agents ; API OpenAI : nouvel agent à régler.
+                        if (t.serverType == ServerType.WEB) { vm.navigate(Screen.Servers); vm.refreshServer(t.serverKey()) }
+                        else vm.addOpenAiAgent(t.serverKey())
                         scope.launch { drawer.close() }
                     },
-                    onEditAgent = { vm.navigate(Screen.EditProfile(it, false)); scope.launch { drawer.close() } },
+                    onEditAgent = { vm.openAgentSettings(it.id, Screen.Chat); scope.launch { drawer.close() } },
                     onManageProfiles = { vm.navigate(Screen.AppSettings); scope.launch { drawer.close() } },
                     busy = busy,
                     inbox = inbox, inboxUnread = inboxUnread,
@@ -508,7 +510,7 @@ private fun TopBar(
 }
 
 @Composable
-private fun StatusDot(color: Color, size: Dp = 7.dp, pulse: Boolean = false) {
+internal fun StatusDot(color: Color, size: Dp = 7.dp, pulse: Boolean = false) {
     // Alpha lue à l'étape de dessin : la pulsation ne recompose pas l'écran à chaque image.
     val a = if (pulse) {
         val t = rememberInfiniteTransition(label = "dot")
@@ -779,7 +781,7 @@ private fun SidebarMain(
                             Text(key, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             if (isActive) Text(shortStatus(status), style = MaterialTheme.typography.labelMedium, color = status.color)
                             IconButton(onClick = { onAddAgent(agents.first()) }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.Add, "Ajouter un agent sur ce serveur", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Add, "Chercher de nouveaux agents sur ce serveur", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -885,7 +887,7 @@ private fun AgentCard(p: Profile, active: Boolean, working: Boolean, waiting: Bo
             }
         }
         IconButton(onClick = onEdit) {
-            Icon(Icons.Default.MoreHoriz, "Modifier l'agent", tint = if (active) Color.White.copy(alpha = 0.85f) else colors.textTertiary, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.MoreHoriz, "Page de l'agent", tint = if (active) Color.White.copy(alpha = 0.85f) else colors.textTertiary, modifier = Modifier.size(18.dp))
         }
     }
 }

@@ -70,10 +70,12 @@ import java.util.UUID
 
 sealed interface Screen {
     data object Chat : Screen
-    data object Profiles : Screen
-    data class EditProfile(val profile: Profile, val isNew: Boolean) : Screen
-    /** Paramètres de l'agent du profil actif (page « Agents › <nom> » de Hermes Desktop). */
-    data object AgentSettings : Screen
+    /** Paramètres › Serveurs et agents : les serveurs connectés, chacun avec ses agents. */
+    data object Servers : Screen
+    /** Serveurs et agents › connexion d'un serveur ; [base] = un de ses agents (ou modèle d'un nouveau serveur). */
+    data class EditServer(val base: Profile, val isNew: Boolean, val from: Screen = Servers) : Screen
+    /** Agents › <nom> (page « Agents › <nom> » de Hermes Desktop) ; [from] = écran de retour. */
+    data class AgentSettings(val profileId: String, val from: Screen = Chat) : Screen
     /** Paramètres de l'appli (apparence, saisie, appel, à propos). */
     data object AppSettings : Screen
 }
@@ -91,7 +93,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, profilesRepo.get(profilesRepo.activeId.value))
     val vpnState: StateFlow<VpnState> = wireGuard.state
 
-    private val _screen = MutableStateFlow<Screen>(if (profilesRepo.profiles.value.isEmpty()) Screen.EditProfile(Profile(name = "Hermes"), true) else Screen.Chat)
+    private val _screen = MutableStateFlow<Screen>(if (profilesRepo.profiles.value.isEmpty()) firstServer() else Screen.Chat)
     val screen = _screen.asStateFlow()
 
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
@@ -350,16 +352,43 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- Navigation ----------
     fun navigate(s: Screen) { _screen.value = s; _testResult.value = null }
+
+    init {
+        // Page d'un agent non actif quittée : sa connexion (ouverte pour lire ses réglages) est refermée.
+        viewModelScope.launch {
+            var open: String? = null
+            _screen.collect { now ->
+                if (now is Screen.EditServer) return@collect // retour probable sur la page de l'agent
+                val id = (now as? Screen.AgentSettings)?.profileId
+                open?.takeIf { it != id }?.let { releaseIdle(it) }
+                open = id
+            }
+        }
+    }
+
+    private fun releaseIdle(profileId: String) {
+        if (profileId == activeProfile.value?.id || bg.values.any { it.profileId == profileId }) return
+        web.remove(profileId)?.let { closeEntry(it, logout = true) }
+    }
     fun back() {
-        _screen.value = when (_screen.value) {
-            is Screen.EditProfile -> if (profiles.value.isEmpty()) _screen.value else Screen.Profiles
-            Screen.Profiles -> Screen.AppSettings
-            Screen.AgentSettings -> Screen.Chat
+        _screen.value = when (val s = _screen.value) {
+            is Screen.EditServer -> if (profiles.value.isEmpty()) s else s.from.orChat()
+            Screen.Servers -> Screen.AppSettings
+            is Screen.AgentSettings -> s.from.orChat()
             Screen.AppSettings -> Screen.Chat
             Screen.Chat -> Screen.Chat
         }
         _testResult.value = null
     }
+
+    /** Écran de retour encore valable (une page d'agent supprimé renvoie au chat). */
+    private fun Screen.orChat(): Screen = when (this) {
+        is Screen.AgentSettings -> if (profilesRepo.get(profileId) != null) this else Screen.Chat
+        is Screen.EditServer -> if (isNew || profilesRepo.get(base.id) != null) this else Screen.Servers
+        else -> this
+    }
+
+    private fun firstServer() = Screen.EditServer(Profile(name = "Hermes"), isNew = true, from = Screen.Chat)
     fun consumeToast() { _toast.value = null }
 
     // ---------- Préférences de l'appli ----------
@@ -388,7 +417,173 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         profilesRepo.upsert(p)
         if (profilesRepo.profiles.value.size == 1) profilesRepo.setActive(p.id)
         if (p.id == activeProfile.value?.id) viewModelScope.launch { reloadConversations(p, selectLatest = true) }
-        _screen.value = Screen.Profiles
+        _screen.value = Screen.Servers
+    }
+
+    // ---------- Serveurs ----------
+    /** Agents (profils locaux) partageant la connexion d'un serveur. */
+    fun serverAgents(key: String) = profiles.value.filter { it.serverKey() == key }
+
+    private fun validConnection(p: Profile): Boolean {
+        if (p.connectionMode == ConnectionMode.WIREGUARD) {
+            wireGuard.validate(p.wireGuardConfig)?.let { _toast.value = "WireGuard : $it"; return false }
+        }
+        if (p.isWeb) runCatching { HermesWebClient.normalizeBase(p.baseUrl) }.onFailure { _toast.value = "URL invalide"; return false }
+        return true
+    }
+
+    /**
+     * Enregistre la connexion d'un serveur. Nouveau serveur : crée son premier agent (agent par défaut).
+     * Serveur existant : applique adresse, identifiants et tunnel à tous ses agents.
+     */
+    fun saveServer(old: Profile, conn: Profile, isNew: Boolean, from: Screen = Screen.Servers) {
+        if (!validConnection(conn)) return
+        if (isNew) {
+            val p = conn.copy(name = conn.name.ifBlank { if (conn.isWeb) "Hermes" else "Hermes (API)" })
+            profilesRepo.upsert(p)
+            if (profilesRepo.profiles.value.size == 1 || activeProfile.value == null) profilesRepo.setActive(p.id)
+            _screen.value = if (from == Screen.Chat) Screen.Chat else Screen.Servers
+            _toast.value = "Serveur ajouté — « Actualiser » liste ses autres agents"
+            return
+        }
+        val key = old.serverKey()
+        serverAgents(key).forEach { a ->
+            val np = a.copy(
+                baseUrl = conn.baseUrl, username = conn.username, password = conn.password, apiKey = conn.apiKey,
+                connectionMode = conn.connectionMode, wireGuardConfig = conn.wireGuardConfig,
+            )
+            // Identifiants modifiés → l'ancienne connexion (et ses cookies) est fermée.
+            if (np.connectionKey() != a.connectionKey()) web.remove(a.id)?.let { closeEntry(it, logout = true) }
+            profilesRepo.upsert(np)
+            if (a.id == activeProfile.value?.id && np.connectionKey() != a.connectionKey()) {
+                viewModelScope.launch { reloadConversations(np, selectLatest = true) }
+            }
+        }
+        _checks.update { it - key }
+        _screen.value = from.orChat()
+    }
+
+    /** Supprime un serveur : tous ses agents et leurs conversations locales. */
+    fun deleteServer(key: String) {
+        serverAgents(key).forEach { removeProfile(it) }
+        _checks.update { it - key }
+        _screen.value = if (profiles.value.isEmpty()) firstServer() else Screen.Servers
+    }
+
+    /** Vérification d'un serveur depuis « Serveurs et agents » (bouton Actualiser). */
+    data class ServerCheck(
+        val loading: Boolean = true,
+        val ok: Boolean? = null,
+        val message: String = "",
+        /** Agents du serveur pas encore ajoutés à l'appli. */
+        val newAgents: List<RemoteAgent> = emptyList(),
+        /** Routes (profil Hermes) des agents locaux introuvables sur le serveur. */
+        val missing: Set<String> = emptySet(),
+    )
+    private val _checks = MutableStateFlow<Map<String, ServerCheck>>(emptyMap())
+    val serverChecks = _checks.asStateFlow()
+
+    /** Vérifie la connexion et, pour Hermes Web, récupère la liste des agents du serveur. */
+    fun refreshServer(key: String) {
+        val p = serverAgents(key).firstOrNull() ?: return
+        if (_checks.value[key]?.loading == true) return
+        if (!localNetworkOk(p) { refreshServer(key) }) {
+            _checks.update { it + (key to ServerCheck(false, false, "Autorisez l'accès au réseau local (Android 17) puis réessayez.")) }
+            return
+        }
+        fun done(c: ServerCheck) = _checks.update { it + (key to c.copy(loading = false)) }
+        _checks.update { it + (key to ServerCheck()) }
+        viewModelScope.launch {
+            if (p.connectionMode == ConnectionMode.TAILSCALE && !tailscaleOk(p, prompt = false)) {
+                done(ServerCheck(ok = false, message = "Tailscale n'est pas connecté.")); return@launch
+            }
+            if (p.connectionMode == ConnectionMode.WIREGUARD) {
+                if (wireGuard.permissionIntent() != null) { _needVpnPermission.value = true; done(ServerCheck(ok = false, message = "Autorisez le VPN puis réessayez.")); return@launch }
+                if (!wireGuard.connect(p)) { done(ServerCheck(ok = false, message = "Tunnel WireGuard indisponible.")); return@launch }
+            }
+            if (!p.isWeb) {
+                val r = client.testConnection(p)
+                done(ServerCheck(ok = r.ok, message = if (r.ok) "Connecté" else r.details.lineSequence().firstOrNull().orEmpty()))
+                return@launch
+            }
+            val c = try { HermesWebClient(p.baseUrl, p.username, p.password, tunneled = p.connectionMode != ConnectionMode.DIRECT) } catch (e: HermesWebException) {
+                done(ServerCheck(ok = false, message = e.message.orEmpty())); return@launch
+            }
+            try {
+                val agents = HermesWebBackend(c).listAgents()
+                if (agents == null) {
+                    done(ServerCheck(ok = true, message = "Connecté — ce serveur ne publie pas la liste des agents."))
+                } else {
+                    val local = serverAgents(key)
+                    val routes = agents.map { it.route() }.toSet()
+                    val fresh = agents.filterNot { agentAlreadyAdded(p, it) }
+                    done(
+                        ServerCheck(
+                            ok = true,
+                            message = "Connecté · ${agents.size} agent${if (agents.size > 1) "s" else ""} sur le serveur" +
+                                if (fresh.isEmpty()) " · tous ajoutés" else "",
+                            newAgents = fresh,
+                            missing = local.map { it.hermesProfile.trim() }.filter { it !in routes }.toSet(),
+                        ),
+                    )
+                }
+            } catch (e: HermesWebException) {
+                done(ServerCheck(ok = false, message = e.message.orEmpty()))
+            } finally {
+                c.close(logout = true)
+            }
+        }
+    }
+
+    /** Ajoute un agent découvert par « Actualiser » (mêmes adresse, identifiants et connexion). */
+    fun addServerAgent(key: String, a: RemoteAgent) {
+        val base = serverAgents(key).firstOrNull() ?: return
+        if (agentAlreadyAdded(base, a)) return
+        profilesRepo.upsert(newAgentFrom(base, a.displayName, a.route()))
+        _checks.update { m -> m[key]?.let { m + (key to it.copy(newAgents = it.newAgents - a)) } ?: m }
+        _toast.value = "${a.displayName} ajouté"
+    }
+
+    /** Serveur API OpenAI : ajoute un agent (profil Hermes de la gateway) puis ouvre sa page. */
+    fun addOpenAiAgent(key: String) {
+        val base = serverAgents(key).firstOrNull() ?: return
+        val np = newAgentFrom(base, "Agent ${serverAgents(key).size + 1}", "")
+        profilesRepo.upsert(np)
+        openAgentSettings(np.id, Screen.Servers)
+    }
+
+    private fun newAgentFrom(base: Profile, name: String, route: String) = Profile(
+        name = name, serverType = base.serverType, baseUrl = base.baseUrl, username = base.username, password = base.password,
+        apiKey = base.apiKey, hermesProfile = route, model = base.model, connectionMode = base.connectionMode,
+        wireGuardConfig = base.wireGuardConfig, suggestions = base.suggestions,
+    )
+
+    /** Réglages locaux d'un agent (nom, routage, raccourcis…) ; la connexion se règle au niveau du serveur. */
+    fun saveAgent(p: Profile) {
+        val old = profilesRepo.get(p.id) ?: return
+        if (p.name.isBlank()) { _toast.value = "Nom requis"; return }
+        if (p.connectionKey() != old.connectionKey()) web.remove(p.id)?.let { closeEntry(it, logout = true) }
+        profilesRepo.upsert(p)
+        if (p.id == activeProfile.value?.id && p.connectionKey() != old.connectionKey()) {
+            viewModelScope.launch { reloadConversations(p, selectLatest = true) }
+        }
+        if (p.isWeb && p.hermesProfile != old.hermesProfile) loadAgentSettings()
+        _toast.value = "Agent enregistré"
+    }
+
+    /** Retire un agent de l'appli (il reste sur le serveur). */
+    fun deleteAgent(p: Profile) {
+        removeProfile(p)
+        _screen.value = when {
+            profiles.value.isEmpty() -> firstServer()
+            else -> ((_screen.value as? Screen.AgentSettings)?.from ?: Screen.Chat).orChat()
+        }
+    }
+
+    private fun removeProfile(p: Profile) {
+        viewModelScope.launch { convRepo.deleteForProfile(p.id) }
+        web.remove(p.id)?.let { closeEntry(it, logout = true) }
+        profilesRepo.delete(p.id)
     }
 
     // ---------- Raccourcis de démarrage ----------
@@ -402,16 +597,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Longueur maximale lue pendant un appel (0 = toute la réponse) ; réglage local, sans reconnexion. */
-    fun setCallMaxChars(n: Int) {
-        val p = activeProfile.value ?: return
+    fun setCallMaxChars(profileId: String, n: Int) {
+        val p = profilesRepo.get(profileId) ?: return
         profilesRepo.upsert(p.copy(callMaxChars = n.coerceAtLeast(0)))
     }
 
     fun deleteProfile(p: Profile) {
-        viewModelScope.launch { convRepo.deleteForProfile(p.id) }
-        web.remove(p.id)?.let { closeEntry(it, logout = true) }
-        profilesRepo.delete(p.id)
-        if (profiles.value.isEmpty()) _screen.value = Screen.EditProfile(Profile(name = "Hermes"), true)
+        removeProfile(p)
+        if (profiles.value.isEmpty()) _screen.value = firstServer()
     }
 
     fun testConnection(p: Profile) {
@@ -1100,20 +1293,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _agentSettings = MutableStateFlow<AgentSettingsState?>(null)
     val agentSettings = _agentSettings.asStateFlow()
 
-    /** Ouvre les paramètres de l'agent ; un profil OpenAI n'a que ses réglages locaux. */
-    fun openAgentSettings() {
-        val p = activeProfile.value ?: return
-        if (!p.isWeb) { navigate(Screen.EditProfile(p, false)); return }
-        navigate(Screen.AgentSettings)
+    /** Ouvre la page d'un agent (l'agent actif par défaut) ; un agent API OpenAI n'a que ses réglages locaux. */
+    fun openAgentSettings(profileId: String? = activeProfile.value?.id, from: Screen = _screen.value) {
+        val p = profilesRepo.get(profileId) ?: return
+        navigate(Screen.AgentSettings(p.id, if (from is Screen.AgentSettings) from.from else from))
+        if (_agentSettings.value?.profileId != p.id) _agentSettings.value = null
         loadAgentSettings()
     }
+
+    /** Agent de la page « Agents › <nom> » ouverte (Hermes Web seulement : réglages côté serveur). */
+    private fun settingsTarget(): Profile? =
+        (_screen.value as? Screen.AgentSettings)?.let { profilesRepo.get(it.profileId) }?.takeIf { it.isWeb }
 
     private inline fun updateSettings(id: String, f: (AgentSettingsState) -> AgentSettingsState) {
         _agentSettings.update { s -> if (s?.profileId == id) f(s) else s }
     }
 
     fun loadAgentSettings() {
-        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        val p = settingsTarget() ?: return
         if (!localNetworkOk(p) { loadAgentSettings() }) return
         _agentSettings.value = AgentSettingsState(p.id)
         viewModelScope.launch {
@@ -1163,7 +1360,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Active ou désactive une compétence, un outil ou une appli (affichage immédiat, annulé si le serveur refuse). */
     fun setCapability(c: AgentCapability, enabled: Boolean) {
-        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        val p = settingsTarget() ?: return
         if (_agentSettings.value?.profileId != p.id || c.key() in _agentSettings.value!!.toggling) return
         updateSettings(p.id) { it.replace(c.copy(enabled = enabled)).copy(toggling = it.toggling + c.key()) }
         viewModelScope.launch {
@@ -1178,7 +1375,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun saveSetting(field: String, done: String, block: suspend (HermesWebBackend, RemoteAgent) -> Unit, after: (AgentSettingsState) -> AgentSettingsState) {
-        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        val p = settingsTarget() ?: return
         val agent = _agentSettings.value?.takeIf { it.profileId == p.id }?.agent ?: return
         updateSettings(p.id) { it.copy(saving = field) }
         viewModelScope.launch {
@@ -1206,7 +1403,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadModelOptions() {
-        val p = activeProfile.value?.takeIf { it.isWeb } ?: return
+        val p = settingsTarget() ?: return
         if (_agentSettings.value?.profileId != p.id) return
         updateSettings(p.id) { it.copy(providersLoading = true, providersError = null) }
         viewModelScope.launch {
@@ -1236,15 +1433,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             it.username == base.username && it.hermesProfile.trim() == a.route()
     }
 
+
     /** Crée un profil par agent choisi (mêmes adresse, identifiants et mode de connexion). */
     fun importAgents(base: Profile, isNew: Boolean, chosen: List<RemoteAgent>) {
         if (chosen.isEmpty()) return
         var first: String? = null
         chosen.filterNot { agentAlreadyAdded(base, it) }.forEach { a ->
-            val np = base.copy(
-                id = UUID.randomUUID().toString(), name = a.displayName, serverType = ServerType.WEB,
-                hermesProfile = a.route(), suggestions = base.suggestions,
-            )
+            val np = newAgentFrom(base.copy(serverType = ServerType.WEB), a.displayName, a.route())
             profilesRepo.upsert(np)
             if (first == null) first = np.id
         }

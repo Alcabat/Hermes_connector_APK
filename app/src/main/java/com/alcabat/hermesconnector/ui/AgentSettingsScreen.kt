@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -81,10 +82,10 @@ import com.alcabat.hermesconnector.net.RemoteAgent
  * consommation) et ce qu'il peut utiliser. Les réglages de connexion restent dans le profil local.
  */
 @Composable
-fun AgentSettingsScreen(vm: ChatViewModel) {
-    val profile by vm.activeProfile.collectAsState()
+fun AgentSettingsScreen(vm: ChatViewModel, profileId: String) {
+    val profiles by vm.profiles.collectAsState()
     val state by vm.agentSettings.collectAsState()
-    val p = profile ?: return
+    val p = profiles.firstOrNull { it.id == profileId } ?: return
     val s = state?.takeIf { it.profileId == p.id }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -107,7 +108,8 @@ fun AgentSettingsScreen(vm: ChatViewModel) {
             onSave = { vm.saveAgentSoul(it); editing = null },
         )
         "model" -> ModelPicker(vm, s, onBack = { editing = null })
-        "call" -> CallLengthPicker(p.callMaxChars, onBack = { editing = null }, onPick = { vm.setCallMaxChars(it); editing = null })
+        "call" -> CallLengthPicker(p.callMaxChars, onBack = { editing = null }, onPick = { vm.setCallMaxChars(p.id, it); editing = null })
+        "local" -> AgentLocalEditor(vm, p, onBack = { editing = null })
         "skills", "apps", "tools" -> CapabilityList(
             kind = editing!!, s = s, onBack = { editing = null },
             onRefresh = { vm.loadAgentSettings() }, onToggle = { c, on -> vm.setCapability(c, on) },
@@ -115,9 +117,12 @@ fun AgentSettingsScreen(vm: ChatViewModel) {
         else -> AgentOverview(
             p, s, onBack = { vm.back() }, onRefresh = { vm.loadAgentSettings() },
             onEdit = { editing = it; if (it == "model") vm.loadModelOptions() },
-            onConnection = { vm.navigate(Screen.EditProfile(p, false)) },
+            onConnection = { vm.navigate(Screen.EditServer(p, isNew = false, from = Screen.AgentSettings(p.id, (vm.screen.value as? Screen.AgentSettings)?.from ?: Screen.Chat))) },
             hideGlobal = vm.settings.collectAsState().value.hideNotificationContent,
             onHideNotifications = { vm.setHideNotifications(p.id, it) },
+            onChat = { vm.selectProfile(p.id); vm.navigate(Screen.Chat) },
+            onServers = { vm.navigate(Screen.Servers) },
+            onDelete = { vm.deleteAgent(p) },
         )
     }
 }
@@ -127,20 +132,27 @@ internal fun AgentOverview(
     p: Profile, s: ChatViewModel.AgentSettingsState?,
     onBack: () -> Unit, onRefresh: () -> Unit, onEdit: (String) -> Unit, onConnection: () -> Unit,
     hideGlobal: Boolean = false, onHideNotifications: (Boolean) -> Unit = {},
+    onChat: () -> Unit = onBack, onServers: (() -> Unit)? = null, onDelete: () -> Unit = {},
 ) {
     val colors = Hermes.colors
     val agent = s?.agent
+    val web = p.serverType == com.alcabat.hermesconnector.data.ServerType.WEB
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    if (confirmDelete) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Retirer ${p.name} de l'appli ?") },
+            text = { Text("Ses conversations locales sont supprimées du téléphone. L'agent reste sur le serveur : « Actualiser » dans Serveurs et agents permet de le rajouter.") },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Retirer", color = colors.danger) } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler") } },
+        )
+    }
     Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = colors.textSecondary) }
-            Text("Agents", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp), tint = colors.textTertiary)
-            Text(
-                agent?.displayName ?: p.name, style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-            )
-            if (s?.loading == true) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.brandInk)
-            else IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Actualiser", tint = colors.textSecondary) }
+        Crumbs("Serveurs et agents", agent?.displayName ?: p.name, onBack, onParent = onServers) {
+            if (web) {
+                if (s?.loading == true) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.brandInk)
+                else IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Actualiser", tint = colors.textSecondary) }
+            }
         }
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
@@ -162,7 +174,7 @@ internal fun AgentOverview(
             }
             Spacer(Modifier.height(8.dp))
             Button(
-                onClick = onBack,
+                onClick = onChat,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.ctaFill, contentColor = colors.ctaInk),
                 shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth(),
             ) {
@@ -175,6 +187,22 @@ internal fun AgentOverview(
             }
 
             val ready = agent != null
+            if (!web) {
+                SectionLabel("Sur le serveur")
+                SettingsGroup {
+                    SettingRow(Icons.Default.Psychology, "Modèle", p.model.ifBlank { "—" }, onClick = { onEdit("local") })
+                    SettingRow(Icons.Default.Badge, "Profil Hermes", p.hermesProfile.ifBlank { "Profil par défaut" }, onClick = { onEdit("local") })
+                    SettingRow(
+                        Icons.Default.AutoAwesome, "Instructions système",
+                        p.systemPrompt.lineSequence().firstOrNull { it.isNotBlank() } ?: "Aucune — touchez pour en écrire", onClick = { onEdit("local") },
+                    )
+                }
+                Text(
+                    "Serveur API OpenAI : compétences, outils et consommation ne sont visibles qu'avec un serveur Hermes Web.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            if (web) {
             SectionLabel("Qui c'est")
             SettingsGroup {
                 SettingRow(Icons.Default.Badge, "Nom", agent?.let { if (it.displayName != it.name) "${it.displayName} · ${it.name}" else it.name } ?: "—")
@@ -225,12 +253,19 @@ internal fun AgentOverview(
                 )
             }
 
+            }
+
             SectionLabel("Sur ce téléphone")
             SettingsGroup {
                 SettingRow(
-                    Icons.Default.Dns, "Connexion et raccourcis",
-                    "${modeLabel(p)} · ${hostOf(p.baseUrl)}" + if (p.cleartext) "\n⚠️ HTTP non chiffré" else "",
+                    Icons.Default.Dns, "Serveur",
+                    "${hostOf(p.baseUrl)} · ${modeLabel(p).substringAfter(" · ")}" + if (p.cleartext) "\n⚠️ HTTP non chiffré" else "",
                     onClick = onConnection,
+                )
+                SettingRow(
+                    Icons.Default.Tune, "Réglages de l'agent",
+                    "Nom dans l'appli, raccourcis, raisonnement" + if (web) "" else ", modèle",
+                    onClick = { onEdit("local") },
                 )
                 val hidden = hideGlobal || p.hideNotifications
                 Row(
@@ -264,16 +299,19 @@ internal fun AgentOverview(
                     onClick = { onEdit("call") },
                 )
             }
-            Text(
+            TextButton(onClick = { confirmDelete = true }, modifier = Modifier.padding(top = 6.dp)) {
+                Text("Retirer cet agent de l'appli", color = colors.danger)
+            }
+            if (web) Text(
                 "Les fournisseurs, clés d'API, l'ajout d'applis connectées et la mémoire se règlent depuis Hermes Desktop ou le dashboard.",
-                style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(top = 10.dp, bottom = 24.dp),
-            )
+                style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(top = 4.dp, bottom = 24.dp),
+            ) else Spacer(Modifier.height(24.dp))
         }
     }
 }
 
 @Composable
-private fun SectionLabel(text: String) {
+internal fun SectionLabel(text: String) {
     Text(
         text.uppercase(), style = MaterialTheme.typography.labelSmall, color = Hermes.colors.textTertiary,
         letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp, start = 2.dp),
@@ -281,7 +319,7 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun SettingsGroup(content: @Composable () -> Unit) {
+internal fun SettingsGroup(content: @Composable () -> Unit) {
     val colors = Hermes.colors
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.card)
@@ -290,7 +328,7 @@ private fun SettingsGroup(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SettingRow(icon: ImageVector, title: String, value: String, onClick: (() -> Unit)? = null, busy: Boolean = false) {
+internal fun SettingRow(icon: ImageVector, title: String, value: String, onClick: (() -> Unit)? = null, busy: Boolean = false) {
     val colors = Hermes.colors
     Row(
         Modifier.fillMaxWidth().then(if (onClick != null && !busy) Modifier.clickable(onClick = onClick) else Modifier)
@@ -313,7 +351,7 @@ private fun SettingRow(icon: ImageVector, title: String, value: String, onClick:
 }
 
 @Composable
-private fun Pill(text: String) {
+internal fun Pill(text: String) {
     val colors = Hermes.colors
     Text(
         text, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1,
@@ -322,7 +360,7 @@ private fun Pill(text: String) {
 }
 
 @Composable
-private fun EditorTopBar(title: String, onBack: () -> Unit, action: @Composable () -> Unit = {}) {
+internal fun EditorTopBar(title: String, onBack: () -> Unit, action: @Composable () -> Unit = {}) {
     val colors = Hermes.colors
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = colors.textSecondary) }
