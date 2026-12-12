@@ -52,6 +52,15 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import com.alcabat.hermesconnector.CallService
+import com.alcabat.hermesconnector.util.CallAudio
+import com.alcabat.hermesconnector.util.SpeechText
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -1326,6 +1335,162 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---------- Appel vocal ----------
+    /**
+     * Phases d'un appel : on écoute l'utilisateur, le serveur transcrit, l'agent répond dans la
+     * conversation courante, puis la réponse est lue (voix du serveur) avant de réécouter.
+     */
+    enum class CallPhase { CONNECTING, LISTENING, TRANSCRIBING, THINKING, WAITING, SPEAKING }
+    data class CallState(
+        val phase: CallPhase,
+        val speaker: Boolean,
+        val muted: Boolean = false,
+        val startedAt: Long = System.currentTimeMillis(),
+        /** Dernière phrase comprise. */
+        val heard: String? = null,
+        val error: String? = null,
+    )
+    private val _call = MutableStateFlow<CallState?>(null)
+    val call = _call.asStateFlow()
+    private val callAudio = CallAudio(application)
+    private var callJob: Job? = null
+    private var callSpeaker = true
+
+    init {
+        viewModelScope.launch { CallService.hangups.collect { endCall() } }
+    }
+
+    fun callLevel() = callAudio.level
+
+    fun startCall(): Boolean {
+        val p = activeProfile.value?.takeIf { it.isWeb } ?: return false
+        if (_call.value != null || _voice.value != Voice.IDLE) return false
+        _call.value = CallState(CallPhase.CONNECTING, callSpeaker)
+        CallService.start(app, p.name)
+        callAudio.begin(callSpeaker)
+        callJob = viewModelScope.launch { runCall(p) }
+        return true
+    }
+
+    fun endCall() {
+        if (_call.value == null) return
+        callJob?.cancel(); callJob = null
+        callAudio.end()
+        CallService.stop(app)
+        _call.value = null
+        activeProfile.value?.takeIf { it.isWeb }?.let { p -> viewModelScope.launch { backendFor(p).voiceLease(CALL_LEASE, false) } }
+    }
+
+    fun toggleCallSpeaker() {
+        val c = _call.value ?: return
+        callSpeaker = !c.speaker
+        callAudio.route(callSpeaker)
+        _call.value = c.copy(speaker = callSpeaker)
+    }
+
+    fun toggleCallMute() { _call.update { it?.copy(muted = !it.muted) } }
+
+    private fun callPhase(ph: CallPhase, error: String? = null) {
+        _call.update { it?.copy(phase = ph, error = error) }
+    }
+
+    private suspend fun runCall(p: Profile) {
+        if (!vpnReady(p) || !tailscaleOk(p) || LocalNetwork.needsPermission(getApplication(), p)) {
+            _toast.value = "Serveur Hermes injoignable : appel impossible"; endCall(); return
+        }
+        val backend = backendFor(p)
+        viewModelScope.launch { backend.voiceLease(CALL_LEASE, true) }
+        var lastSpoken = ""
+        while (true) {
+            if (_streaming.value) { callPhase(CallPhase.THINKING); _streaming.first { !it } }
+            callPhase(CallPhase.LISTENING, _call.value?.error)
+            val wav = try {
+                callAudio.listen(muted = { _call.value?.muted == true })
+            } catch (e: IllegalStateException) {
+                _toast.value = e.message ?: "Micro indisponible"; endCall(); return
+            } ?: continue
+            callPhase(CallPhase.TRANSCRIBING)
+            val text = try {
+                backend.transcribe(wav, "audio/wav")
+            } catch (e: HermesWebException) {
+                callPhase(CallPhase.LISTENING, "Transcription impossible : ${e.message}"); continue
+            }
+            when {
+                text == null -> { _toast.value = "Ce serveur Hermes ne propose pas la transcription vocale."; endCall(); return }
+                text.isBlank() -> continue
+                // Sa propre voix captée malgré tout (haut-parleur fort) : ignorée.
+                SpeechText.isEcho(text, lastSpoken) -> continue
+            }
+            _call.update { it?.copy(heard = text) }
+            callPhase(CallPhase.THINKING)
+            if (!send(text!!)) { callPhase(CallPhase.LISTENING, "Message non envoyé"); continue }
+            lastSpoken = speakReply(backend, text)
+            delay(250)
+        }
+    }
+
+    /** Texte des réponses de l'agent qui suivent le message [userText] dans la conversation. */
+    private fun replyTo(conv: Conversation, userText: String): String {
+        val i = conv.messages.indexOfLast { it.role == Role.USER && it.content == userText }
+        if (i < 0) return ""
+        return conv.messages.drop(i + 1).filter { it.role == Role.ASSISTANT }.joinToString("\n\n") { it.content }
+    }
+
+    /**
+     * Lit la réponse au fil de sa rédaction : chaque groupe de phrases terminé est synthétisé par
+     * le serveur (le suivant pendant que le précédent est lu). Renvoie le texte prononcé.
+     */
+    private suspend fun speakReply(backend: HermesWebBackend, userText: String): String {
+        val convId = _current.value?.id
+        if (withTimeoutOrNull(30_000) { _streaming.first { it } } == null && _current.value?.let { replyTo(it, userText) }.isNullOrBlank()) {
+            callPhase(CallPhase.LISTENING, "Pas de réponse de l'agent"); return ""
+        }
+        val spoken = StringBuilder()
+        var ttsMissing = false
+        coroutineScope {
+            val queue = Channel<Deferred<Result<ByteArray?>>>(capacity = 2)
+            launch {
+                var pos = 0
+                var promptSaid = false
+                while (true) {
+                    val conv = _current.value
+                    if (conv?.id != convId) break
+                    val done = !_streaming.value
+                    val (parts, next) = SpeechText.chunks(SpeechText.speakable(replyTo(conv!!, userText)), pos, final = done)
+                    pos = next
+                    var cut = false
+                    for (c in parts) {
+                        val say = if (spoken.length + c.length > MAX_SPOKEN) { cut = true; "La suite est affichée à l'écran." } else c
+                        spoken.append(say).append(' ')
+                        queue.send(async { runCatching { backend.speak(say) } })
+                        if (cut) break
+                    }
+                    if (done || cut) break
+                    if (_prompts.value.isNotEmpty()) {
+                        callPhase(CallPhase.WAITING)
+                        if (!promptSaid) {
+                            promptSaid = true
+                            queue.send(async { runCatching { backend.speak("J'ai besoin de votre réponse à l'écran.") } })
+                        }
+                    }
+                    delay(250)
+                }
+                queue.close()
+            }
+            for (d in queue) {
+                val audio = d.await().getOrElse { e ->
+                    callPhase(CallPhase.THINKING, "Synthèse vocale impossible : ${e.message}"); null
+                }
+                if (audio == null) { if (d.await().isSuccess) ttsMissing = true; continue }
+                callPhase(CallPhase.SPEAKING)
+                runCatching { callAudio.play(audio) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                callPhase(if (_streaming.value) CallPhase.THINKING else CallPhase.SPEAKING)
+            }
+        }
+        if (ttsMissing) _toast.value = "Ce serveur Hermes ne propose pas la synthèse vocale."
+        return spoken.toString()
+    }
+
     // ---------- Pièces jointes ----------
     fun addAttachments(uris: List<Uri>) {
         val allowBinary = activeProfile.value?.isWeb == true
@@ -1622,9 +1787,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         recorder.cancel()
+        endCall()
         WorkService.stop(app)
         runCatching { getApplication<Application>().getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback) }
         web.values.forEach { closeEntry(it, logout = false) }
         web.clear()
     }
 }
+
+/** Nom du préchauffage des moteurs vocaux du serveur pendant un appel. */
+private const val CALL_LEASE = "android:conversation"
+/** Au-delà, la réponse n'est plus lue : elle reste à l'écran. */
+private const val MAX_SPOKEN = 2_500

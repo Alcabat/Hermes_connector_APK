@@ -271,4 +271,34 @@ class ScreenshotTest {
         }
         save("capabilities-links")
     }
+
+    @Test
+    fun callPanelAndButton() {
+        assumeTrue(System.getenv("SCREENSHOTS") != null)
+        val st = com.alcabat.hermesconnector.ui.ChatViewModel.CallState(
+            com.alcabat.hermesconnector.ui.ChatViewModel.CallPhase.LISTENING, speaker = true,
+            startedAt = System.currentTimeMillis() - 83_000, heard = "Et pour une gaine de soixante-trois, la N168 passe ?",
+        )
+        val msg = ChatMessage(role = Role.ASSISTANT, content = "Avec une gaine Ø63, vérifie le passage : la notice ne documente que le Ø32/40.")
+        rule.setContent {
+            HermesTheme {
+                val c = Hermes.colors
+                Column(Modifier.fillMaxSize().background(c.canvas)) {
+                    Box(Modifier.weight(1f)) {
+                        Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 180.dp)) { AssistantMessage(msg, showReasoning = false, live = false, actions = noop) }
+                        com.alcabat.hermesconnector.ui.CallPanel(
+                            "Hermes", st, level = { 0.4f }, onMute = {}, onSpeaker = {}, onHangUp = {},
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                    Composer(
+                        input = "", onInput = {}, placeholder = "Demandez à Hermes…", chip = null, pending = emptyList(),
+                        streaming = false, canSend = false, onAttach = {}, onRemove = {}, onSend = {}, onStop = {},
+                        voiceEnabled = true, onCall = {},
+                    )
+                }
+            }
+        }
+        save("call")
+    }
 }

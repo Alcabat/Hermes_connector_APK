@@ -312,9 +312,28 @@ class HermesWebBackend(val client: HermesWebClient, private val profile: String?
             put("data_url", "data:$mime;base64," + Base64.getEncoder().encodeToString(audio))
             put("mime_type", mime)
         }
-        val q = agent?.let { mapOf("profile" to it) }.orEmpty()
+        val q = scope()
         val res = client.postJson("api/audio/transcribe", body, q, timeoutMs = 120_000) ?: return null
         return res.str("transcript").orEmpty().trim()
+    }
+
+    /**
+     * Synthèse vocale par le serveur (POST /api/audio/speak), avec la voix configurée pour l'agent.
+     * Renvoie l'audio décodé ; null si le serveur ne propose pas la route.
+     */
+    suspend fun speak(text: String): ByteArray? {
+        val res = client.postJson("api/audio/speak", buildJsonObject { put("text", text) }, scope(), timeoutMs = 120_000) ?: return null
+        val dataUrl = res.str("data_url") ?: throw HermesWebException("Réponse de synthèse vocale illisible.")
+        if (!dataUrl.startsWith("data:") || ";base64," !in dataUrl) throw HermesWebException("Réponse de synthèse vocale illisible.")
+        return runCatching { Base64.getDecoder().decode(dataUrl.substringAfter(";base64,")) }
+            .getOrElse { throw HermesWebException("Audio de synthèse illisible.") }
+    }
+
+    /** Préchauffe (ou libère) les moteurs vocaux du serveur ; les échecs sont ignorés. */
+    suspend fun voiceLease(lease: String, active: Boolean) {
+        val body = buildJsonObject { put("lease", lease); put("active", active) }
+        runCatching { client.postJson("api/audio/tts-lease", body, scope(), timeoutMs = 180_000) }
+        if (active) runCatching { client.postJson("api/audio/stt-lease", body, scope(), timeoutMs = 180_000) }
     }
 
     suspend fun listSessions(limit: Int = 100): List<RemoteSession> {

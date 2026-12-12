@@ -98,6 +98,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -238,6 +241,16 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
     val tailscaleUp by vm.tailscaleUp.collectAsState()
     val needTailscale by vm.needTailscale.collectAsState()
     val isWeb = profile?.serverType == ServerType.WEB
+    val call by vm.call.collectAsState()
+    val callPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) vm.startCall() else vm.showToast("Autorisez le micro pour appeler l'agent (Paramètres > Applis > Hermes Connector > Autorisations).")
+    }
+    // Pendant un appel, l'écran ne se met pas en veille (à l'oreille, le capteur de proximité l'éteint).
+    val view = LocalView.current
+    DisposableEffect(call != null) {
+        view.keepScreenOn = call != null
+        onDispose { view.keepScreenOn = false }
+    }
     val colors = Hermes.colors
     val status = connectionStatus(profile, webState, vpn, tailscaleUp)
 
@@ -328,8 +341,8 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                     )
                 } else LazyColumn(
                     state = listState,
-                    // Place sous la puce flottante de l'agent.
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 58.dp, bottom = 16.dp),
+                    // Place sous la puce flottante de l'agent (ou le panneau d'appel).
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = if (call != null) 170.dp else 58.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize().nestedScroll(userScroll),
                 ) {
@@ -340,8 +353,16 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                         else AssistantMessage(m, profile?.showReasoning == true, live, actions)
                     }
                 }
+                // Appel vocal en cours : panneau flottant avec les commandes.
+                call?.let { c ->
+                    CallPanel(
+                        profile?.name ?: "Hermes", c, level = { vm.callLevel() },
+                        onMute = { vm.toggleCallMute() }, onSpeaker = { vm.toggleCallSpeaker() }, onHangUp = { vm.endCall() },
+                        modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
                 // Puce de l'agent, fixe en haut à gauche : ouvre ses paramètres.
-                if (messages.isNotEmpty()) {
+                if (messages.isNotEmpty() && call == null) {
                     AgentChip(
                         profile?.name ?: "Hermes", onClick = { vm.openAgentSettings() },
                         modifier = Modifier.align(Alignment.TopStart).padding(start = 18.dp, top = 8.dp),
@@ -373,7 +394,11 @@ fun ChatScreen(vm: ChatViewModel, actions: FileActions) {
                 onRemove = { vm.removeAttachment(it) },
                 onSend = { if (vm.send(input)) input = "" },
                 focusRequester = composerFocus,
-                voice = voice, voiceEnabled = isWeb,
+                voice = voice, voiceEnabled = isWeb && call == null,
+                onCall = if (isWeb && call == null) ({
+                    if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) vm.startCall()
+                    else callPermission.launch(Manifest.permission.RECORD_AUDIO)
+                }) else null,
                 onVoiceStart = {
                     if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) vm.startVoice()
                     else { micPermission.launch(Manifest.permission.RECORD_AUDIO); false }
@@ -1212,6 +1237,8 @@ internal fun Composer(
     focusRequester: FocusRequester? = null,
     voice: ChatViewModel.Voice = ChatViewModel.Voice.IDLE, voiceEnabled: Boolean = false,
     onVoiceStart: () -> Boolean = { false }, onVoiceEnd: (send: Boolean) -> Unit = {}, voiceLevel: () -> Float = { 0f },
+    /** Appel vocal avec l'agent (bouton à gauche du micro) ; null = indisponible. */
+    onCall: (() -> Unit)? = null,
 ) {
     val colors = Hermes.colors
     val shape = RoundedCornerShape(12.dp)
@@ -1282,6 +1309,14 @@ internal fun Composer(
                 }
             }
             val showMic = voiceEnabled && !streaming && input.isBlank() && pending.isEmpty()
+            if (showMic && voice == ChatViewModel.Voice.IDLE && onCall != null) {
+                Box(
+                    Modifier.padding(bottom = 3.dp, end = 8.dp).size(38.dp).clip(CircleShape)
+                        .border(1.dp, colors.border, CircleShape).background(colors.fill)
+                        .clickable(onClickLabel = "Appeler l'agent", onClick = onCall),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Default.Call, "Appel vocal", tint = colors.textSecondary, modifier = Modifier.size(19.dp)) }
+            }
             if (showMic || voice != ChatViewModel.Voice.IDLE) {
                 val start by rememberUpdatedState(onVoiceStart)
                 val end by rememberUpdatedState(onVoiceEnd)

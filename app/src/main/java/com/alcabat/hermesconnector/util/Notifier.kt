@@ -28,6 +28,8 @@ object Notifier {
     const val ID_REPLY = 1001
     const val ID_APPROVAL = 1002
     const val ID_WORK = 1003
+    const val ID_CALL = 1004
+    private const val CH_CALL = "call"
 
     fun init(ctx: Context) {
         if (Build.VERSION.SDK_INT < 26) return
@@ -39,6 +41,10 @@ object Notifier {
                 },
                 NotificationChannel(CH_APPROVAL, "Demandes d'autorisation", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Quand Hermes attend une autorisation ou une réponse de votre part"
+                },
+                NotificationChannel(CH_CALL, "Appel vocal", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Pendant un appel vocal avec un agent"
+                    setShowBadge(false)
                 },
                 NotificationChannel(CH_WORK, "Agent au travail", NotificationManager.IMPORTANCE_MIN).apply {
                     description = "Maintient la connexion pendant que Hermes travaille"
@@ -118,6 +124,20 @@ object Notifier {
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
+            .build()
+
+    fun call(ctx: Context, agent: String, hangup: PendingIntent): Notification =
+        NotificationCompat.Builder(ctx, CH_CALL)
+            .setSmallIcon(R.drawable.ic_stat_hermes)
+            .setColor(0xFF0000F2.toInt())
+            .setContentTitle("Appel avec $agent")
+            .setContentText("Touchez pour revenir à la conversation")
+            .setContentIntent(openApp(ctx))
+            .setOngoing(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setUsesChronometer(true)
+            .addAction(0, "Raccrocher", hangup)
             .build()
 
     fun clear(ctx: Context) {
