@@ -22,6 +22,11 @@ import androidx.glance.GlanceTheme
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
+import androidx.glance.currentState
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.datastore.preferences.core.longPreferencesKey
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.CircularProgressIndicator
@@ -100,7 +105,7 @@ object WidgetActions {
             val ids = runCatching { awm.getAppWidgetIds(ComponentName(ctx, receiver)) }.getOrDefault(IntArray(0))
             if (ids.isEmpty()) return@forEach
             val w = make()
-            ids.forEach { id -> runCatching { w.update(ctx, gm.getGlanceIdBy(id)) } }
+            ids.forEach { id -> runCatching { push(ctx, w, gm.getGlanceIdBy(id)) } }
         }
     }
 
@@ -109,7 +114,7 @@ object WidgetActions {
         WidgetStore.touch()
         val cls = AppWidgetManager.getInstance(ctx).getAppWidgetInfo(appWidgetId)?.provider?.className ?: return
         val make = kinds().firstOrNull { it.first.name == cls }?.second ?: return
-        runCatching { make().update(ctx, GlanceAppWidgetManager(ctx).getGlanceIdBy(appWidgetId)) }
+        runCatching { push(ctx, make(), GlanceAppWidgetManager(ctx).getGlanceIdBy(appWidgetId)) }
     }
 
     private fun kinds(): List<Pair<Class<*>, () -> GlanceAppWidget>> = listOf(
@@ -122,7 +127,7 @@ object WidgetActions {
 
 /** Version courante des données des widgets (relue à chaque changement). */
 @Composable
-private fun storeVersion(): Long = WidgetStore.changes.collectAsState().value
+private fun storeVersion(): Long = WidgetStore.changes.collectAsState().value + (currentState(VERSION_KEY) ?: 0L)
 
 private suspend fun widgetId(ctx: Context, id: GlanceId) = runCatching { GlanceAppWidgetManager(ctx).getAppWidgetId(id) }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
 
@@ -160,11 +165,22 @@ private fun Header(title: String, subtitle: String?, onRefresh: Boolean = false)
     }
 }
 
+/** Bouton ↻ : relecture forcée pour ce widget (stats), puis redessin de tous les widgets. */
 class RefreshAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        StatsWidget.forceAt = System.currentTimeMillis()
+        runCatching { updateAppWidgetState(context, glanceId) { it[FORCE_KEY] = System.currentTimeMillis() } }
         WidgetActions.refreshAll(context)
     }
+}
+
+/** Clés d'état Glance : changer leur valeur garantit le redessin d'une session déjà ouverte. */
+private val VERSION_KEY = longPreferencesKey("v")
+private val FORCE_KEY = longPreferencesKey("force")
+
+/** Pousse un changement dans la session Glance du widget (si elle tourne) puis le redessine. */
+private suspend fun push(ctx: Context, w: GlanceAppWidget, id: GlanceId) {
+    runCatching { updateAppWidgetState(ctx, id) { it[VERSION_KEY] = System.nanoTime() } }
+    runCatching { w.update(ctx, id) }
 }
 
 // ---------------------------------------------------------------- Accès rapide
@@ -355,9 +371,42 @@ class RecentsWidgetReceiver : GlanceAppWidgetReceiver() {
  */
 class StatsWidget : GlanceAppWidget() {
     companion object {
-        /** Bouton ↻ : les valeurs plus anciennes que ce moment sont relues sur le serveur. */
-        @Volatile var forceAt = 0L
         private const val FRESH_MS = 30 * 60_000L
+        /** Après un échec, pas de nouvel essai automatique avant ce délai (le serveur limite les connexions). */
+        private const val RETRY_MS = 5 * 60_000L
+        private val lock = Mutex()
+        private val lastTry = mutableMapOf<String, Long>()
+        /** Une connexion par agent, gardée ouverte : pas de nouvelle authentification à chaque lecture. */
+        private val clients = mutableMapOf<String, Pair<String, HermesWebClient>>()
+
+        private fun clientFor(p: Profile): HermesWebClient {
+            val fp = listOf(p.baseUrl.trim(), p.username, p.password.hashCode().toString()).joinToString("|")
+            clients[p.id]?.let { (f, c) -> if (f == fp) return c else c.close(logout = true) }
+            return HermesWebClient(p.baseUrl, p.username, p.password).also { clients[p.id] = fp to it }
+        }
+
+        /** Relit sur le serveur les valeurs périmées (une seule lecture à la fois, toutes instances confondues). */
+        suspend fun refresh(ctx: Context, targets: List<Profile>, days: Int, force: Boolean) = lock.withLock {
+            val snap = WidgetStore.snapshot(ctx)
+            targets.forEach { p ->
+                val key = WidgetStore.statsKey(p.id, days)
+                val now = System.currentTimeMillis()
+                val cached = snap.stats[key]
+                val last = lastTry[key] ?: 0L
+                val due = if (force) now - last > 5_000 else (cached == null || now - cached.at > FRESH_MS) && now - last > RETRY_MS
+                if (!due) return@forEach
+                lastTry[key] = now
+                fetch(p, days)?.let { s -> WidgetStore.update(ctx) { it.copy(stats = it.stats + (key to s)) } }
+            }
+        }
+
+        private suspend fun fetch(p: Profile, days: Int): WStats? = withContext(Dispatchers.IO) {
+            withTimeoutOrNull(20_000) {
+                runCatching { HermesWebBackend(clientFor(p), p.hermesProfile).usage(days) }
+                    .onFailure { clients.remove(p.id)?.second?.close(logout = false) }
+                    .getOrNull()
+            }?.let { u -> WStats(u.tokens, u.cost, u.sessions, u.apiCalls, days, System.currentTimeMillis()) }
+        }
     }
 
     override val sizeMode: SizeMode = SizeMode.Exact
@@ -376,18 +425,17 @@ class StatsWidget : GlanceAppWidget() {
             }
             val per = targets.associateWith { snap.stats[WidgetStore.statsKey(it.id, cfg.days)] }
             var loading by remember { mutableStateOf(false) }
-            // Relecture sur le serveur si périmé (le résultat écrit l'instantané → recomposition).
-            LaunchedEffect(v) {
-                val now = System.currentTimeMillis()
-                val stale = per.filter { (_, s) -> s == null || now - s.at > FRESH_MS || s.at < forceAt }.keys
-                if (stale.isEmpty()) return@LaunchedEffect
+            // Relecture sur le serveur : à l'ouverture, au changement de réglage ou via ↻ — pas à
+            // chaque changement dans l'appli (sinon reconnexions en rafale et blocage du serveur).
+            val forcedAt = currentState(FORCE_KEY) ?: 0L
+            val targetIds = targets.map { it.id }
+            LaunchedEffect(targetIds, cfg.days, forcedAt) {
                 loading = true
-                stale.forEach { p ->
-                    fetch(p, cfg.days)?.let { s ->
-                        WidgetStore.update(context) { it.copy(stats = it.stats + (WidgetStore.statsKey(p.id, cfg.days) to s)) }
-                    }
+                try {
+                    refresh(context, targets, cfg.days, force = System.currentTimeMillis() - forcedAt < 60_000)
+                } finally {
+                    loading = false
                 }
-                loading = false
             }
             val known = per.values.filterNotNull()
             val tokens = known.sumOf { it.tokens }
@@ -446,19 +494,6 @@ class StatsWidget : GlanceAppWidget() {
         }
     }
 
-    /** Lecture directe sur le serveur (connexion dédiée, fermée aussitôt) ; null si injoignable. */
-    private suspend fun fetch(p: Profile, days: Int): WStats? = withContext(Dispatchers.IO) {
-        withTimeoutOrNull(20_000) {
-            runCatching {
-                val client = HermesWebClient(p.baseUrl, p.username, p.password)
-                try {
-                    HermesWebBackend(client, p.hermesProfile).usage(days)
-                } finally {
-                    client.close(logout = true)
-                }
-            }.getOrNull()
-        }?.let { u -> WStats(u.tokens, u.cost, u.sessions, u.apiCalls, days, System.currentTimeMillis()) }
-    }
 }
 
 internal fun tokensText(t: Long): String = when {
