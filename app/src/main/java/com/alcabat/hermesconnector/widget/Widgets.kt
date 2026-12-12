@@ -181,14 +181,17 @@ class QuickWidget : GlanceAppWidget() {
             val size = LocalSize.current
             val narrow = size.width < 100.dp
             val vertical = size.width < size.height * 1.6f
+            val low = size.height < 90.dp
+            // Texte sur les boutons seulement s'il y a la place.
+            val labels = if (vertical) !narrow else size.width >= 200.dp
             val web = p?.serverType == ServerType.WEB
             GlanceTheme(colors = HermesWidgetColors) {
-                Card(pad = if (narrow) 6.dp else 12.dp) {
+                Card(pad = if (narrow || low) 6.dp else 12.dp) {
                     Column(GlanceModifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                         if (!narrow && size.height >= 120.dp) {
                             Header(p?.name ?: "Hermes", if (p == null) "Aucun agent configuré" else "Nouvelle conversation")
                             Spacer(GlanceModifier.height(10.dp))
-                        } else {
+                        } else if (!low) {
                             Text(
                                 p?.name ?: "Hermes", maxLines = 1,
                                 style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = 11.sp, fontWeight = FontWeight.Medium),
@@ -200,18 +203,26 @@ class QuickWidget : GlanceAppWidget() {
                         if (vertical) {
                             Column(GlanceModifier.fillMaxWidth().defaultWeight()) {
                                 if (web) {
-                                    QuickButton(R.drawable.ic_w_call, "Appeler".takeUnless { narrow }, true, GlanceModifier.fillMaxWidth().defaultWeight().clickable(call))
+                                    QuickButton(R.drawable.ic_w_call, "Appeler".takeIf { labels }, true, GlanceModifier.fillMaxWidth().defaultWeight().clickable(call))
                                     Spacer(GlanceModifier.height(6.dp))
                                 }
-                                QuickButton(R.drawable.ic_w_chat, "Écrire".takeUnless { narrow }, !web, GlanceModifier.fillMaxWidth().defaultWeight().clickable(write))
+                                QuickButton(R.drawable.ic_w_chat, "Écrire".takeIf { labels }, !web, GlanceModifier.fillMaxWidth().defaultWeight().clickable(write))
                             }
                         } else {
-                            Row(GlanceModifier.fillMaxWidth().defaultWeight()) {
-                                if (web) {
-                                    QuickButton(R.drawable.ic_w_call, "Appeler", true, GlanceModifier.defaultWeight().fillMaxHeight().clickable(call))
-                                    Spacer(GlanceModifier.width(8.dp))
+                            Row(GlanceModifier.fillMaxWidth().defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
+                                // Sur une seule rangée, le nom de l'agent se met à gauche s'il y a la place.
+                                if (low && size.width >= 250.dp) {
+                                    Text(
+                                        p?.name ?: "Hermes", maxLines = 2,
+                                        style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                                        modifier = GlanceModifier.defaultWeight().padding(horizontal = 6.dp),
+                                    )
                                 }
-                                QuickButton(R.drawable.ic_w_chat, "Écrire", !web, GlanceModifier.defaultWeight().fillMaxHeight().clickable(write))
+                                if (web) {
+                                    QuickButton(R.drawable.ic_w_call, "Appeler".takeIf { labels }, true, GlanceModifier.defaultWeight().fillMaxHeight().clickable(call))
+                                    Spacer(GlanceModifier.width(6.dp))
+                                }
+                                QuickButton(R.drawable.ic_w_chat, "Écrire".takeIf { labels }, !web, GlanceModifier.defaultWeight().fillMaxHeight().clickable(write))
                             }
                         }
                     }
@@ -262,7 +273,8 @@ class RecentsWidget : GlanceAppWidget() {
             val list = (if (all) snap.recents.values.flatten() else snap.recents[p?.id].orEmpty())
                 .sortedByDescending { it.updatedAt }.take(12)
             val title = if (all) "Conversations" else p?.name ?: "Hermes"
-            val small = LocalSize.current.height < 100.dp
+            val rsize = LocalSize.current
+            val small = rsize.height < 100.dp || rsize.width < 150.dp
             GlanceTheme(colors = HermesWidgetColors) {
                 Card(pad = if (small) 6.dp else 12.dp) {
                     Column(GlanceModifier.fillMaxSize()) {
