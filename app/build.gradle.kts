@@ -5,7 +5,7 @@ plugins {
 }
 
 /** Version affichée de l'appli : reprise dans le nom des APK (HermesConnector-<version>-release.apk). */
-val appVersion = "1.14.0"
+val appVersion = "1.14.1"
 
 base {
     archivesName.set("HermesConnector-$appVersion")
@@ -21,7 +21,7 @@ android {
         applicationId = "com.alcabat.hermesconnector"
         minSdk = 26
         targetSdk = 37
-        versionCode = 25
+        versionCode = 26
         versionName = appVersion
     }
 
@@ -82,6 +82,8 @@ dependencies {
     // Widgets d'écran d'accueil
     implementation("androidx.glance:glance-appwidget:1.2.0")
     implementation("androidx.glance:glance-material3:1.2.0")
+    // Glance tire WorkManager 2.7.1 (+ Room 2.2) : trop ancien pour targetSdk 37 → plantage au démarrage.
+    implementation("androidx.work:work-runtime-ktx:2.11.2")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")

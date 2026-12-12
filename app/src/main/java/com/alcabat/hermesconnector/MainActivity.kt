@@ -32,6 +32,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Plantage précédent non consulté (ex. dans un widget en arrière-plan) : on affiche le rapport.
+        if (savedInstanceState == null && CrashReporter.file(this).exists()) startActivity(Intent(this, CrashActivity::class.java))
         enableEdgeToEdge()
         if (savedInstanceState == null) { handleShare(intent); handleWidget(intent) }
 

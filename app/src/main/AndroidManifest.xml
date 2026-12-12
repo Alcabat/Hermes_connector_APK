@@ -113,6 +113,15 @@
                 android:resource="@xml/widget_note" />
         </receiver>
 
+        <!-- Rapport de plantage : processus séparé pour s'afficher même si l'appli plante au démarrage -->
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false"
+            android:process=":crash"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.alcabat.hermesconnector.crash"
+            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar.MinWidth" />
+
         <activity
             android:name=".widget.WidgetConfigActivity"
             android:exported="true"
