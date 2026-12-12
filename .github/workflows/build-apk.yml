@@ -1,0 +1,72 @@
+name: Build APK
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Installer la plateforme Android 17 (API 37)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"
+
+      # Clé de signature release (secrets du dépôt) ; absente → signature de debug.
+      - name: Clé de signature
+        env:
+          KEYSTORE_B64: ${{ secrets.HERMES_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.HERMES_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HERMES_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.HERMES_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "HERMES_KEYSTORE=$RUNNER_TEMP/release.jks"
+              echo "HERMES_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "HERMES_KEY_ALIAS=$KEY_ALIAS"
+              echo "HERMES_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::Secrets de signature absents : APK signé avec une clé de debug."
+          fi
+
+      - name: Tests unitaires
+        run: ./gradlew testDebugUnitTest
+
+      - name: Compiler les APK
+        run: ./gradlew assembleRelease assembleDebug
+
+      - name: Renommer
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*.apk dist/
+          cp app/build/outputs/apk/debug/*.apk dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HermesConnector-apk
+          path: dist/*.apk
+
+      - name: Publier la release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk

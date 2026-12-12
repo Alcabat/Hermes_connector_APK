@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Hermes Connector</string>
+    <string name="widget_quick_desc">Appeler ou écrire à un agent en un geste</string>
+    <string name="widget_recents_desc">Dernières conversations et leur état</string>
+    <string name="widget_stats_desc">Consommation de jetons par agent ou au total</string>
+    <string name="widget_note_desc">Une note personnelle</string>
+</resources>
